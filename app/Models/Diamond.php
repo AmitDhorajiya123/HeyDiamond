@@ -50,8 +50,11 @@ class Diamond extends Model
         return str_starts_with($color, 'FANCY') || in_array($color, self::FANCY_COLORS, true);
     }
 
-    public function apiClient()
+    /**
+     * Owning source: a User for CSV imports, or an ApiClient for API syncs.
+     */
+    public function source()
     {
-        return $this->belongsTo(ApiClient::class, 'api_client_id');
+        return $this->morphTo();
     }
 }

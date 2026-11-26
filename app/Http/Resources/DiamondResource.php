@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources;
 
+use App\Models\ApiClient;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -19,7 +20,15 @@ class DiamondResource extends JsonResource
 
         return [
             'encrypted_id' => $this->encrypted_id ?? \App\Traits\EncryptedId::encryptIdStatic($this->id),
-            'api_client_name' => $this->apiClient?->name,
+            // Owning source (morph): User for CSV imports, ApiClient for API sync.
+            'source_kind' => $this->source_type === ApiClient::class
+                ? 'api'
+                : ($this->source_type === User::class ? 'user' : null),
+            'source_name' => $this->source?->name,
+            // Backward-compatible alias used by existing Inventory builds.
+            'api_client_name' => $this->source_type === ApiClient::class
+                ? $this->source?->name
+                : null,
             'markup_percent' => $this->resolveMarkupPercent($customer),
             'stockNo' => $this->stockNo,
             'status' => $this->status,

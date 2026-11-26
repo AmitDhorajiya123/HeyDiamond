@@ -79,7 +79,7 @@ class DiamondApiController extends Controller
             }
         }
 
-        $query = Diamond::with('apiClient');
+        $query = Diamond::with('source');
 
         // Filter page "Stock ID / Certificate #" search (stockNo OR reportNo only)
         $stockSearch = $request->input('stockSearch');
@@ -296,7 +296,8 @@ class DiamondApiController extends Controller
                 abort(422, 'Invalid API client reference.');
             }
 
-            $query->where('api_client_id', $apiClientId);
+            $query->where('source_type', ApiClient::class)
+                  ->where('source_id', $apiClientId);
         }
 
         // Country / state / city are single location values and may contain commas.
@@ -778,7 +779,7 @@ class DiamondApiController extends Controller
             'fancyColor', 'fancyColorIntensity', 'fancyColorOvertone', 'country', 'state',
             'city', 'certiFile', 'videoLink', 'vdbVideo', 'imageLink', 'heartImage',
             'arrowImage', 'assetImage', 'heartAndArrow', 'luster', 'brand', 'origin',
-            'api_client_id', 'COP', 'DNA', 'handyVideo', 'supplierComment', 'tinge', 'memberComment',
+            'COP', 'DNA', 'handyVideo', 'supplierComment', 'tinge', 'memberComment',
             'isPair', 'pairStock', 'tweezerVideo', 'length', 'height', 'width',
             'pricePerCt', 'totalPrice', 'discount', 'exclusive',
         ];
@@ -838,7 +839,13 @@ class DiamondApiController extends Controller
                 $mappedData = array_intersect_key($item, array_flip($fillableColumns));
             }
 
-            $mappedData['api_client_id'] = $apiClientId;
+            if ($apiClientId !== null) {
+                $mappedData['source_type'] = ApiClient::class;
+                $mappedData['source_id'] = $apiClientId;
+            } else {
+                $mappedData['source_type'] = null;
+                $mappedData['source_id'] = null;
+            }
 
             Diamond::updateOrCreate(
                 ['stockNo' => (string) $stockNo],

@@ -62,4 +62,20 @@ class User extends Authenticatable
     {
         return $this->hasMany(CustomerMarkup::class)->orderBy('min_value');
     }
+
+    /**
+     * CSV imports uploaded by this user.
+     */
+    public function imports()
+    {
+        return $this->hasMany(ImportLog::class, 'user_id');
+    }
+
+    /**
+     * Diamonds imported by this user (morph source).
+     */
+    public function diamonds()
+    {
+        return $this->morphMany(Diamond::class, 'source');
+    }
 }

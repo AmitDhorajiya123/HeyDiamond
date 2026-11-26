@@ -1,0 +1,420 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\Diamond;
+use App\Models\ImportItem;
+use App\Models\ImportLog;
+use App\Models\User;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use RuntimeException;
+use Throwable;
+
+/**
+ * Two-stage CSV import pipeline.
+ *
+ * Stage 1 (parse): stream the CSV and insert each row into import_items,
+ *                  where every CSV field has its own real, indexed column.
+ * Stage 2 (process): walk pending import_items one by one and upsert them
+ *                    into the diamonds table.
+ *
+ * The supplier format is fixed, so no JSON blob is used — wide rows are
+ * cheaper to insert, index, inspect and process that way.
+ */
+class CsvImportService
+{
+    public const CHUNK_INSERT = 1000;
+    public const CHUNK_PROCESS = 200;
+
+    /** CSV header (normalised) → import_items column. */
+    private const HEADER_TO_COLUMN = [
+        'STOCK ID' => 'stock_no',
+        'STOCK NO' => 'stock_no',
+        'STOCK#' => 'stock_no',
+        'STOCKNO' => 'stock_no',
+        'MFGID' => 'stock_no',
+        'LAB' => 'lab',
+        'STATUS' => 'status_value',
+        'CITY' => 'city',
+        'COUNTRY' => 'country',
+        'REPORT#' => 'report_no',
+        'REPORT NO' => 'report_no',
+        'REPORTNO' => 'report_no',
+        'SHAPE' => 'shape',
+        'CARAT' => 'carat',
+        'CTS' => 'carat',
+        'WEIGHT' => 'carat',
+        'COLOR' => 'color',
+        'FANCY COLOR' => 'fancy_color',
+        'FANCYCOLOR' => 'fancy_color',
+        'FANCY COLOR INTENSITY' => 'fancy_color_intensity',
+        'FANCYCOLORINTENSITY' => 'fancy_color_intensity',
+        'CLARITY' => 'clarity',
+        'PR/CT' => 'price_per_ct',
+        'PRICE/CT' => 'price_per_ct',
+        'AMOUNT' => 'amount',
+        'TOTAL PRICE' => 'amount',
+        'TOTALPRICE' => 'amount',
+        'CUT' => 'cut',
+        'POLISH' => 'polish',
+        'SYMMETRY' => 'symmetry',
+        'FLUORESCENCE' => 'fluorescence',
+        'FLUORESCENCE INTENSITY' => 'fluorescence',
+        'MEASUREMENT' => 'measurement',
+        'MEASUREMENTS' => 'measurement',
+        'RATIO' => 'ratio',
+        'DEPTH%' => 'depth',
+        'DEPTH' => 'depth',
+        'TABLE%' => 'table_percentage',
+        'TABLE' => 'table_percentage',
+        'LASER SCRIBE' => 'laser_scribe',
+        'LASERSCRIBE' => 'laser_scribe',
+        'GROWTH TYPE' => 'growth_type',
+        'GROWTHTYPE' => 'growth_type',
+        'IMAGE LINK' => 'image_link',
+        'IMAGELINK' => 'image_link',
+        'VIDEO LINK' => 'video_link',
+        'VIDEOLINK' => 'video_link',
+        'CERTIFICATE LINK' => 'certificate_link',
+        'CERTIFICATELINK' => 'certificate_link',
+        'REPORT LINK' => 'certificate_link',
+        'REPORTLINK' => 'certificate_link',
+        'MEMBER COMMENTS' => 'member_comments',
+        'MEMBERCOMMENTS' => 'member_comments',
+    ];
+
+    /** import_items column → diamonds column. */
+    private const COLUMN_TO_DIAMOND = [
+        'stock_no' => 'stockNo',
+        'lab' => 'lab',
+        'status_value' => 'status',
+        'city' => 'city',
+        'country' => 'country',
+        'report_no' => 'reportNo',
+        'shape' => 'shape',
+        'carat' => 'weight',
+        'color' => 'color',
+        'fancy_color' => 'fancyColor',
+        'fancy_color_intensity' => 'fancyColorIntensity',
+        'clarity' => 'clarity',
+        'price_per_ct' => 'pricePerCt',
+        'amount' => 'totalPrice',
+        'cut' => 'cut',
+        'polish' => 'polish',
+        'symmetry' => 'symmetry',
+        'fluorescence' => 'fluorescenceIntensity',
+        'measurement' => 'measurements',
+        'ratio' => 'ratio',
+        'depth' => 'depth',
+        'table_percentage' => 'table',
+        'laser_scribe' => 'laserInscription',
+        'growth_type' => 'growthType',
+        'image_link' => 'imageLink',
+        'video_link' => 'videoLink',
+        'certificate_link' => 'certiFile',
+        'member_comments' => 'memberComment',
+    ];
+
+    /**
+     * Reject anything that is not a real CSV. Some suppliers send XLSX files
+     * with a .csv extension — detect that from the file signature.
+     */
+    public function validateUploadedFile(UploadedFile $file): void
+    {
+        if (strtolower($file->getClientOriginalExtension()) !== 'csv') {
+            throw new RuntimeException('Only .csv files are allowed.');
+        }
+
+        $handle = fopen($file->getRealPath(), 'rb');
+
+        if (!$handle) {
+            throw new RuntimeException('Unable to open the uploaded file.');
+        }
+
+        $signature = fread($handle, 8);
+        fclose($handle);
+
+        if (str_starts_with($signature, "PK\x03\x04")) {
+            throw new RuntimeException(
+                'This file is an Excel workbook (.xlsx), not a CSV. Please export it as CSV and upload again.'
+            );
+        }
+
+        if (str_starts_with($signature, "\xD0\xCF\x11\xE0")) {
+            throw new RuntimeException('Legacy Excel (.xls) files are not supported. Please export as CSV.');
+        }
+    }
+
+    /**
+     * Move the uploaded file into storage and record its path on the log row.
+     */
+    public function storeUploadedFile(ImportLog $import, UploadedFile $file): void
+    {
+        Storage::disk('local')->makeDirectory('imports');
+
+        $filename = sprintf('import_%d_%s', $import->id, $file->getClientOriginalName());
+        $path = 'imports/' . $filename;
+
+        Storage::disk('local')->putFileAs('imports', $file, $filename);
+
+        $import->update([
+            'stored_path' => $path,
+            'size_bytes' => $file->getSize(),
+            'mime' => $file->getMimeType() ?: 'text/csv',
+            'file_type' => 'csv',
+        ]);
+    }
+
+    /**
+     * Stage 1 — stream the CSV into real import_items columns.
+     *
+     * @return array{rows:int, headers:array<int,string>}
+     */
+    public function parse(ImportLog $import): array
+    {
+        $path = Storage::disk('local')->path($import->stored_path);
+
+        if (!is_file($path)) {
+            throw new RuntimeException('The uploaded file is missing from storage.');
+        }
+
+        // A fresh parse replaces any previously staged rows.
+        DB::table('import_items')->where('import_id', $import->id)->delete();
+
+        $import->update([
+            'status' => 'parsing',
+            'row_count' => 0,
+            'processed_count' => 0,
+            'failed_count' => 0,
+            'error_message' => null,
+        ]);
+
+        $handle = fopen($path, 'rb');
+
+        if (!$handle) {
+            throw new RuntimeException('Unable to read the uploaded CSV.');
+        }
+
+        // Strip UTF-8 BOM from the first header cell.
+        $bom = fread($handle, 3);
+        if ($bom !== "\xEF\xBB\xBF") {
+            rewind($handle);
+        }
+
+        $headers = fgetcsv($handle);
+        if (!$headers) {
+            fclose($handle);
+            throw new RuntimeException('The CSV file has no header row.');
+        }
+
+        $columnIndexes = [];
+
+        foreach ($headers as $index => $header) {
+            $key = $this->normaliseHeader((string) $header);
+            $column = self::HEADER_TO_COLUMN[$key] ?? null;
+
+            if ($column) {
+                $columnIndexes[$column] = $index;
+            }
+        }
+
+        if (!array_key_exists('stock_no', $columnIndexes)) {
+            fclose($handle);
+            throw new RuntimeException('The CSV header must contain a Stock ID / Stock No column.');
+        }
+
+        $staged = 0;
+        $buffer = [];
+        $rowNumber = 1; // header is row 1
+        $timestamp = now()->toDateTimeString();
+
+        try {
+            while (($row = fgetcsv($handle)) !== false) {
+                $rowNumber++;
+
+                if ($this->isEmptyRow($row)) {
+                    continue;
+                }
+
+                $record = [
+                    'import_id' => $import->id,
+                    'row_number' => $rowNumber,
+                    'status' => 'pending',
+                    'created_at' => $timestamp,
+                    'updated_at' => $timestamp,
+                ];
+
+                foreach ($columnIndexes as $column => $index) {
+                    $value = $row[$index] ?? '';
+                    $record[$column] = $value === null ? null : (string) $value;
+                }
+
+                $buffer[] = $record;
+
+                if (count($buffer) >= self::CHUNK_INSERT) {
+                    DB::table('import_items')->insert($buffer);
+                    $staged += count($buffer);
+                    $buffer = [];
+                }
+            }
+
+            if ($buffer) {
+                DB::table('import_items')->insert($buffer);
+                $staged += count($buffer);
+            }
+        } finally {
+            fclose($handle);
+        }
+
+        $import->update([
+            'status' => 'parsed',
+            'row_count' => $staged,
+            'processed_count' => 0,
+            'failed_count' => 0,
+        ]);
+
+        return ['rows' => $staged, 'headers' => $headers];
+    }
+
+    /**
+     * Stage 2 — map and upsert staged rows into diamonds, one at a time.
+     *
+     * @return array{processed:int, failed:int, skipped:int}
+     */
+    public function process(ImportLog $import): array
+    {
+        if ($import->status === 'completed') {
+            return [
+                'processed' => (int) $import->processed_count,
+                'failed' => (int) $import->failed_count,
+                'skipped' => 0,
+            ];
+        }
+
+        $import->update(['status' => 'processing', 'error_message' => null]);
+
+        $processed = (int) $import->processed_count;
+        $failed = (int) $import->failed_count;
+
+        $columns = array_merge(
+            ['id', 'status', 'diamond_id'],
+            array_keys(self::COLUMN_TO_DIAMOND)
+        );
+
+        DB::table('import_items')
+            ->select($columns)
+            ->where('import_id', $import->id)
+            ->where('status', 'pending')
+            ->chunkById(self::CHUNK_PROCESS, function ($items) use (&$processed, &$failed, $import) {
+                foreach ($items as $item) {
+                    try {
+                        $data = $this->mapItem($item);
+
+                        // CSV imports are always "against" the authenticated
+                        // user who uploaded the file. API-synced diamonds use
+                        // the same morph column with ApiClient as the source.
+                        if ($import->user_id !== null) {
+                            $data['source_type'] = User::class;
+                            $data['source_id'] = (int) $import->user_id;
+                        }
+
+                        if (empty($data['stockNo'])) {
+                            DB::table('import_items')->where('id', $item->id)->update([
+                                'status' => 'failed',
+                                'error_message' => 'Missing Stock ID / stockNo.',
+                                'updated_at' => now()->toDateTimeString(),
+                            ]);
+                            $failed++;
+                            continue;
+                        }
+
+                        // stockNo is UNIQUE in diamonds, so re-runs update
+                        // instead of creating duplicates.
+                        $diamond = Diamond::query()->updateOrCreate(
+                            ['stockNo' => $data['stockNo']],
+                            $data
+                        );
+
+                        DB::table('import_items')->where('id', $item->id)->update([
+                            'status' => 'processed',
+                            'diamond_id' => $diamond->id,
+                            'error_message' => null,
+                            'updated_at' => now()->toDateTimeString(),
+                        ]);
+                        $processed++;
+                    } catch (Throwable $e) {
+                        DB::table('import_items')->where('id', $item->id)->update([
+                            'status' => 'failed',
+                            'error_message' => mb_substr($e->getMessage(), 0, 500),
+                            'updated_at' => now()->toDateTimeString(),
+                        ]);
+                        $failed++;
+                    }
+                }
+
+                // Publish progress so the UI poll can show it on large files.
+                $import->update([
+                    'processed_count' => $processed,
+                    'failed_count' => $failed,
+                ]);
+            });
+
+        $pending = DB::table('import_items')
+            ->where('import_id', $import->id)
+            ->where('status', 'pending')
+            ->count();
+
+        $import->update([
+            'status' => $pending === 0 ? 'completed' : 'parsed',
+            'processed_count' => $processed,
+            'failed_count' => $failed,
+        ]);
+
+        return [
+            'processed' => $processed,
+            'failed' => $failed,
+            'skipped' => $pending,
+        ];
+    }
+
+    /**
+     * Map one staged row (already split into columns) to diamond fields.
+     * Empty cells are skipped so they never wipe existing diamond data.
+     */
+    private function mapItem(object $item): array
+    {
+        $data = [];
+
+        foreach (self::COLUMN_TO_DIAMOND as $source => $destination) {
+            $value = $item->{$source} ?? null;
+
+            if ($value !== null && trim((string) $value) !== '') {
+                $data[$destination] = trim((string) $value);
+            }
+        }
+
+        return $data;
+    }
+
+    private function normaliseHeader(string $header): string
+    {
+        $header = preg_replace('/^\x{EF}\x{BB}\x{BF}/u', '', $header);
+        $header = strtoupper(trim($header));
+        $header = preg_replace('/\s+/', ' ', $header) ?? $header;
+
+        return $header;
+    }
+
+    private function isEmptyRow(array $row): bool
+    {
+        foreach ($row as $cell) {
+            if ($cell !== null && trim((string) $cell) !== '') {
+                return false;
+            }
+        }
+
+        return true;
+    }
+}

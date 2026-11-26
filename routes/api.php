@@ -17,6 +17,7 @@ use App\Http\Controllers\Api\MstCategoryApiController;
 use App\Http\Controllers\Api\MstSubcategoryApiController;
 use App\Http\Controllers\Api\DashboardApiController;
 use App\Http\Controllers\Api\FeaturedAdApiController;
+use App\Http\Controllers\Api\ImportApiController;
 use Illuminate\Support\Facades\Route;
 
 // Route::get('/test-diamond-api-get', [AuthApiController::class, 'testGet']);
@@ -61,6 +62,14 @@ Route::middleware('auth:api')->group(function () {
     Route::put('diamonds/api-clients/{encrypted_id}', [DiamondApiController::class, 'updateApiClient'])->name('diamonds.api-clients.update');
     Route::patch('diamonds/api-clients/{encrypted_id}', [DiamondApiController::class, 'updateApiClient'])->name('diamonds.api-clients.update');
     Route::delete('diamonds/api-clients/{encrypted_id}', [DiamondApiController::class, 'destroyApiClient'])->name('diamonds.api-clients.destroy');
+
+    // CSV imports (upload → parse → process), encrypted IDs only
+    Route::get('imports', [ImportApiController::class, 'index'])->name('imports.index');
+    Route::post('imports', [ImportApiController::class, 'store'])->name('imports.store');
+    Route::get('imports/{encrypted_id}', [ImportApiController::class, 'show'])->name('imports.show');
+    Route::post('imports/{encrypted_id}/parse', [ImportApiController::class, 'parse'])->name('imports.parse');
+    Route::post('imports/{encrypted_id}/process', [ImportApiController::class, 'process'])->name('imports.process');
+    Route::delete('imports/{encrypted_id}', [ImportApiController::class, 'destroy'])->name('imports.destroy');
     Route::apiResource('diamonds', DiamondApiController::class)->parameters([
         'diamonds' => 'encrypted_id',
     ]);

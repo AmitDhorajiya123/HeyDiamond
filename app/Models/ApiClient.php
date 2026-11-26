@@ -18,4 +18,12 @@ class ApiClient extends Model
     {
         return $this->hasMany(ApiClientMarkup::class)->orderBy('min_value');
     }
+
+    /**
+     * Diamonds imported/synced on behalf of this API client.
+     */
+    public function diamonds()
+    {
+        return $this->morphMany(Diamond::class, 'source');
+    }
 }
