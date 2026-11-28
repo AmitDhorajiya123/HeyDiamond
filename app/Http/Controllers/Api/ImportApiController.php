@@ -3,7 +3,6 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
-use App\Models\ApiClient;
 use App\Models\ImportItem;
 use App\Models\ImportLog;
 use App\Services\CsvImportService;
@@ -11,17 +10,17 @@ use App\Traits\EncryptedId;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 use Throwable;
 
 class ImportApiController extends Controller
 {
     use EncryptedId;
 
-    public function __construct(private readonly CsvImportService $importService)
-    {
-    }
+    public function __construct(private readonly CsvImportService $importService) {}
 
     /**
      * Paginated import log list.
@@ -30,10 +29,14 @@ class ImportApiController extends Controller
     {
         $perPage = max(1, min(100, (int) $request->input('per_page', 10)));
 
-        $paginator = ImportLog::query()
-            ->with(['apiClient', 'user'])
-            ->latest()
-            ->paginate($perPage);
+        $query = ImportLog::query()->with(['apiClient', 'user']);
+
+        // Admins see every import; client users only see their own uploads.
+        if (! $this->isAdmin($request)) {
+            $query->where('user_id', $request->user()?->id);
+        }
+
+        $paginator = $query->latest()->paginate($perPage);
 
         return response()->json([
             'success' => true,
@@ -50,11 +53,11 @@ class ImportApiController extends Controller
     /**
      * One import log row plus staged-row and error previews.
      */
-    public function show(string $encrypted_id): JsonResponse
+    public function show(Request $request, string $encrypted_id): JsonResponse
     {
-        $import = $this->findImport($encrypted_id);
+        $import = $this->findImport($request, $encrypted_id);
 
-        if (!$import) {
+        if (! $import) {
             return $this->notFound();
         }
 
@@ -105,9 +108,15 @@ class ImportApiController extends Controller
      */
     public function store(Request $request): JsonResponse
     {
+        if ($this->isAdmin($request)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'CSV upload is available to client users only.',
+            ], 403);
+        }
+
         $validated = $request->validate([
             'file' => ['required', 'file', 'max:102400'],
-            'api_client_encrypted_id' => ['nullable', 'string', 'max:500'],
         ]);
 
         /** @var UploadedFile $file */
@@ -122,24 +131,7 @@ class ImportApiController extends Controller
             ], 422);
         }
 
-        $apiClientId = null;
-
-        if (!empty($validated['api_client_encrypted_id'])) {
-            $clientId = $this->decryptId($validated['api_client_encrypted_id']);
-            $client = $clientId !== null ? ApiClient::query()->find($clientId) : null;
-
-            if (!$client) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'API client not found.',
-                ], 404);
-            }
-
-            $apiClientId = $client->id;
-        }
-
         $import = ImportLog::query()->create([
-            'api_client_id' => $apiClientId,
             'original_filename' => $file->getClientOriginalName(),
             'stored_path' => '',
             'file_type' => 'csv',
@@ -156,7 +148,7 @@ class ImportApiController extends Controller
 
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to store the uploaded file: ' . $e->getMessage(),
+                'message' => 'Failed to store the uploaded file: '.$e->getMessage(),
             ], 500);
         }
 
@@ -168,88 +160,13 @@ class ImportApiController extends Controller
     }
 
     /**
-     * Stage 1: parse the stored CSV into import_items.
-     */
-    public function parse(string $encrypted_id): JsonResponse
-    {
-        $import = $this->findImport($encrypted_id);
-
-        if (!$import) {
-            return $this->notFound();
-        }
-
-        if (!in_array($import->status, ['uploaded', 'parsed', 'failed'], true)) {
-            return response()->json([
-                'success' => false,
-                'message' => 'This import cannot be parsed while its status is "' . $import->status . '".',
-            ], 422);
-        }
-
-        try {
-            $result = $this->importService->parse($import);
-        } catch (Throwable $e) {
-            return response()->json([
-                'success' => false,
-                'message' => $e->getMessage(),
-            ], 500);
-        }
-
-        return response()->json([
-            'success' => true,
-            'data' => $this->payload($import->fresh()),
-            'result' => $result,
-            'message' => $result['rows'] . ' rows staged successfully.',
-        ]);
-    }
-
-    /**
-     * Stage 2: push staged rows into the diamonds table.
-     */
-    public function process(string $encrypted_id): JsonResponse
-    {
-        $import = $this->findImport($encrypted_id);
-
-        if (!$import) {
-            return $this->notFound();
-        }
-
-        if (!in_array($import->status, ['parsed', 'processing', 'completed', 'failed'], true)) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Parse the CSV before processing it.',
-            ], 422);
-        }
-
-        try {
-            $result = $this->importService->process($import);
-        } catch (Throwable $e) {
-            return response()->json([
-                'success' => false,
-                'message' => $e->getMessage(),
-            ], 500);
-        }
-
-        return response()->json([
-            'success' => true,
-            'data' => $this->payload($import->fresh()),
-            'result' => $result,
-            'message' => sprintf(
-                '%d processed, %d failed, %d skipped.',
-                $result['processed'],
-                $result['failed'],
-                $result['skipped']
-            ),
-        ]);
-    }
-
-    /**
      * Delete the log (items cascade) and remove the stored file.
      */
-    public function destroy(string $encrypted_id): JsonResponse
+    public function destroy(Request $request, string $encrypted_id): JsonResponse
     {
-        $import = $this->findImport($encrypted_id);
+        $import = $this->findImport($request, $encrypted_id);
 
-        if (!$import) {
+        if (! $import) {
             return $this->notFound();
         }
 
@@ -265,11 +182,163 @@ class ImportApiController extends Controller
         ]);
     }
 
-    private function findImport(string $encryptedId): ?ImportLog
+    /**
+     * Download processed or failed rows as a dynamically generated CSV file.
+     */
+    public function export(Request $request, string $encrypted_id, string $type)
+    {
+        $import = $this->findImport($request, $encrypted_id);
+
+        if (! $import) {
+            return $this->notFound();
+        }
+
+        if (! in_array($type, ['processed', 'failed'], true)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Invalid export type.',
+            ], 422);
+        }
+
+        $status = $type === 'processed' ? 'processed' : 'failed';
+
+        // Use the original CSV column order if stored, falling back to schema order.
+        $internal = ['id', 'import_id', 'row_number', 'status', 'diamond_id', 'error_message', 'action', 'created_at', 'updated_at'];
+        if ($import->header_order) {
+            $storedOrder = is_array($import->header_order) ? $import->header_order : json_decode($import->header_order, true) ?? [];
+            $columns = array_values(array_filter($storedOrder, fn (string $col) => ! in_array($col, $internal, true)));
+        } else {
+            $columns = collect(Schema::getColumnListing('import_items'))
+                ->filter(fn (string $col) => ! in_array($col, $internal, true))
+                ->values()
+                ->all();
+        }
+
+        // Failed exports include the error_message column before the status column
+        if ($status === 'failed') {
+            $columns[] = 'error_message';
+        }
+
+        $baseName = preg_replace('/[^A-Za-z0-9_-]/', '_', pathinfo($import->original_filename, PATHINFO_FILENAME) ?? 'import');
+        $fileName = "{$baseName}_{$type}.csv";
+
+        $displayNames = $this->supplierColumnNames();
+
+        // Build header line once
+        $headerDisplay = array_map(fn (string $col) => $displayNames[$col] ?? $col, $columns);
+        $headerDisplay[] = $displayNames['status'] ?? 'STATUS';
+        $headerLine = '"'.implode('","', array_map(fn (string $c) => str_replace('"', '""', $c), $headerDisplay)).'"'."\r\n";
+
+        return new StreamedResponse(function () use ($import, $columns, $status, $headerLine) {
+            // Clear any buffered output so the CSV starts cleanly
+            while (ob_get_level() > 0) {
+                ob_end_clean();
+            }
+
+            $handle = fopen('php://output', 'w');
+            if (! $handle) {
+                return;
+            }
+
+            // Header row - first line, no blank row before it
+            fwrite($handle, $headerLine);
+
+            // Data rows, streamed in chunks
+            ImportItem::query()
+                ->where('import_id', $import->id)
+                ->where('status', $status)
+                ->orderBy('row_number')
+                ->chunk(500, function ($rows) use ($handle, $columns, $status) {
+                    foreach ($rows as $row) {
+                        $rowData = [];
+                        foreach ($columns as $col) {
+                            $rowData[] = $row->{$col} ?? null;
+                        }
+
+                        // Final status column
+                        if ($status === 'processed') {
+                            $action = $row->action ?? 'added';
+                            $rowData[] = $action === 'updated' ? 'successfully updated' : 'successfully added';
+                        } else {
+                            $rowData[] = 'failed';
+                        }
+
+                        fputcsv($handle, $rowData);
+                    }
+                });
+
+            fclose($handle);
+        }, 200, [
+            'Content-Type' => 'text/csv; charset=UTF-8',
+            'Content-Disposition' => 'attachment; filename="'.$fileName.'"',
+        ]);
+    }
+
+    /**
+     * Map database column names back to supplier CSV column names for export headers.
+     */
+    private function supplierColumnNames(): array
+    {
+        return [
+            'stock_no' => 'STOCK ID',
+            'lab' => 'LAB',
+            'status_value' => 'STATUS',
+            'city' => 'CITY',
+            'country' => 'COUNTRY',
+            'report_no' => 'REPORT#',
+            'shape' => 'SHAPE',
+            'carat' => 'CARAT',
+            'color' => 'COLOR',
+            'fancy_color' => 'FANCY COLOR',
+            'fancy_color_intensity' => 'FANCY COLOR INTENSITY',
+            'clarity' => 'CLARITY',
+            'price_per_ct' => 'PR/CT',
+            'amount' => 'AMOUNT',
+            'cut' => 'CUT',
+            'polish' => 'POLISH',
+            'symmetry' => 'SYMMETRY',
+            'fluorescence' => 'FLUORESCENCE',
+            'measurement' => 'MEASUREMENT',
+            'ratio' => 'RATIO',
+            'depth' => 'DEPTH',
+            'table_percentage' => 'TABLE%',
+            'laser_scribe' => 'LASER SCRIBE',
+            'growth_type' => 'GROWTH TYPE',
+            'image_link' => 'IMAGE LINK',
+            'video_link' => 'VIDEO LINK',
+            'certificate_link' => 'CERTIFICATE LINK',
+            'member_comments' => 'MEMBER COMMENTS',
+            'error_message' => 'ERROR MESSAGE',
+        ];
+    }
+
+    private function findImport(Request $request, string $encryptedId): ?ImportLog
     {
         $id = $this->decryptId($encryptedId);
 
-        return $id !== null ? ImportLog::query()->find($id) : null;
+        if ($id === null) {
+            return null;
+        }
+
+        $import = ImportLog::query()->find($id);
+
+        if (! $import) {
+            return null;
+        }
+
+        // Admins may manage any import; client users may only touch their own.
+        $userId = (int) ($request->user()?->id ?? 0);
+
+        if (! $this->isAdmin($request) && (int) $import->user_id !== $userId) {
+            return null;
+        }
+
+        return $import;
+    }
+
+    private function isAdmin(Request $request): bool
+    {
+        return strtolower((string) $request->user()?->role) === 'admin';
     }
 
     private function notFound(): JsonResponse
@@ -297,8 +366,7 @@ class ImportApiController extends Controller
             'uploaded_by_name' => $import->user?->name,
             'created_at' => $import->created_at?->toIso8601String(),
             'updated_at' => $import->updated_at?->toIso8601String(),
+            'completed_at' => $import->completed_at?->toIso8601String(),
         ];
     }
 }
-
-

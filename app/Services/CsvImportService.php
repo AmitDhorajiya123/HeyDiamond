@@ -3,7 +3,6 @@
 namespace App\Services;
 
 use App\Models\Diamond;
-use App\Models\ImportItem;
 use App\Models\ImportLog;
 use App\Models\User;
 use Illuminate\Http\UploadedFile;
@@ -26,6 +25,7 @@ use Throwable;
 class CsvImportService
 {
     public const CHUNK_INSERT = 1000;
+
     public const CHUNK_PROCESS = 200;
 
     /** CSV header (normalised) → import_items column. */
@@ -85,6 +85,16 @@ class CsvImportService
         'MEMBERCOMMENTS' => 'member_comments',
     ];
 
+    /** Every supplier column required by the fixed import format. */
+    private const EXPECTED_COLUMNS = [
+        'stock_no', 'lab', 'status_value', 'city', 'country', 'report_no',
+        'shape', 'carat', 'color', 'fancy_color', 'fancy_color_intensity',
+        'clarity', 'price_per_ct', 'amount', 'cut', 'polish', 'symmetry',
+        'fluorescence', 'measurement', 'ratio', 'depth', 'table_percentage',
+        'laser_scribe', 'growth_type', 'image_link', 'video_link',
+        'certificate_link', 'member_comments',
+    ];
+
     /** import_items column → diamonds column. */
     private const COLUMN_TO_DIAMOND = [
         'stock_no' => 'stockNo',
@@ -129,7 +139,7 @@ class CsvImportService
 
         $handle = fopen($file->getRealPath(), 'rb');
 
-        if (!$handle) {
+        if (! $handle) {
             throw new RuntimeException('Unable to open the uploaded file.');
         }
 
@@ -155,7 +165,7 @@ class CsvImportService
         Storage::disk('local')->makeDirectory('imports');
 
         $filename = sprintf('import_%d_%s', $import->id, $file->getClientOriginalName());
-        $path = 'imports/' . $filename;
+        $path = 'imports/'.$filename;
 
         Storage::disk('local')->putFileAs('imports', $file, $filename);
 
@@ -176,7 +186,7 @@ class CsvImportService
     {
         $path = Storage::disk('local')->path($import->stored_path);
 
-        if (!is_file($path)) {
+        if (! is_file($path)) {
             throw new RuntimeException('The uploaded file is missing from storage.');
         }
 
@@ -189,11 +199,12 @@ class CsvImportService
             'processed_count' => 0,
             'failed_count' => 0,
             'error_message' => null,
+            'completed_at' => null,
         ]);
 
         $handle = fopen($path, 'rb');
 
-        if (!$handle) {
+        if (! $handle) {
             throw new RuntimeException('Unable to read the uploaded CSV.');
         }
 
@@ -204,25 +215,53 @@ class CsvImportService
         }
 
         $headers = fgetcsv($handle);
-        if (!$headers) {
+        if (! $headers) {
             fclose($handle);
             throw new RuntimeException('The CSV file has no header row.');
         }
 
         $columnIndexes = [];
+        $seenColumns = [];
 
         foreach ($headers as $index => $header) {
             $key = $this->normaliseHeader((string) $header);
             $column = self::HEADER_TO_COLUMN[$key] ?? null;
 
-            if ($column) {
-                $columnIndexes[$column] = $index;
+            if (! $column) {
+                fclose($handle);
+                throw new RuntimeException(sprintf(
+                    'Unsupported CSV column "%s" at position %d. The column names and count must match the supplier format exactly.',
+                    trim((string) $header) ?: '(blank)',
+                    $index + 1
+                ));
             }
+
+            if (isset($seenColumns[$column])) {
+                fclose($handle);
+                throw new RuntimeException(sprintf(
+                    'Duplicate CSV column "%s" found at positions %d and %d. The column names and count must match the supplier format exactly.',
+                    $key,
+                    $seenColumns[$column] + 1,
+                    $index + 1
+                ));
+            }
+
+            $seenColumns[$column] = $index;
+            $columnIndexes[$column] = $index;
         }
 
-        if (!array_key_exists('stock_no', $columnIndexes)) {
+        if (! array_key_exists('stock_no', $columnIndexes)) {
             fclose($handle);
             throw new RuntimeException('The CSV header must contain a Stock ID / Stock No column.');
+        }
+
+        $missingColumns = array_values(array_diff(self::EXPECTED_COLUMNS, array_keys($columnIndexes)));
+        if ($missingColumns) {
+            fclose($handle);
+            throw new RuntimeException(sprintf(
+                'CSV format is incomplete. Missing required column(s): %s. The column names and count must match the supplier format exactly.',
+                implode(', ', $missingColumns)
+            ));
         }
 
         $staged = 0;
@@ -236,6 +275,15 @@ class CsvImportService
 
                 if ($this->isEmptyRow($row)) {
                     continue;
+                }
+
+                if (count($row) !== count($headers)) {
+                    throw new RuntimeException(sprintf(
+                        'CSV row %d has %d columns; expected exactly %d columns to match the header.',
+                        $rowNumber,
+                        count($row),
+                        count($headers)
+                    ));
                 }
 
                 $record = [
@@ -264,15 +312,29 @@ class CsvImportService
                 DB::table('import_items')->insert($buffer);
                 $staged += count($buffer);
             }
+        } catch (Throwable $e) {
+            // Never leave partially staged data from an invalid file.
+            DB::table('import_items')->where('import_id', $import->id)->delete();
+            throw $e;
         } finally {
             fclose($handle);
         }
+
+        // Store the original CSV column order (DB column names) so exports
+        // reproduce the same sequence as the uploaded file.
+        $headerOrder = [];
+        foreach ($columnIndexes as $column => $index) {
+            $headerOrder[$index] = $column;
+        }
+        ksort($headerOrder);
+        $headerOrder = array_values($headerOrder);
 
         $import->update([
             'status' => 'parsed',
             'row_count' => $staged,
             'processed_count' => 0,
             'failed_count' => 0,
+            'header_order' => $headerOrder,
         ]);
 
         return ['rows' => $staged, 'headers' => $headers];
@@ -327,6 +389,7 @@ class CsvImportService
                                 'updated_at' => now()->toDateTimeString(),
                             ]);
                             $failed++;
+
                             continue;
                         }
 
@@ -337,9 +400,12 @@ class CsvImportService
                             $data
                         );
 
+                        $action = $diamond->wasRecentlyCreated ? 'added' : 'updated';
+
                         DB::table('import_items')->where('id', $item->id)->update([
                             'status' => 'processed',
                             'diamond_id' => $diamond->id,
+                            'action' => $action,
                             'error_message' => null,
                             'updated_at' => now()->toDateTimeString(),
                         ]);
@@ -370,6 +436,7 @@ class CsvImportService
             'status' => $pending === 0 ? 'completed' : 'parsed',
             'processed_count' => $processed,
             'failed_count' => $failed,
+            'completed_at' => $pending === 0 ? now() : null,
         ]);
 
         return [

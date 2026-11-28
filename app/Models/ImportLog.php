@@ -18,6 +18,7 @@ class ImportLog extends Model
         'processed_count' => 'integer',
         'failed_count' => 'integer',
         'size_bytes' => 'integer',
+        'completed_at' => 'datetime',
     ];
 
     public function items()
