@@ -17,3 +17,7 @@ Schedule::command('import:parse-pending')
 Schedule::command('import:process-pending')
     ->everyMinute()
     ->withoutOverlapping(60);
+
+Schedule::command('diamonds:expire-reservations')
+    ->everyMinute()
+    ->withoutOverlapping(60);

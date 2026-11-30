@@ -45,6 +45,7 @@ Route::middleware('auth:api')->group(function () {
 
     // Diamond CRUD API (still uses plain ID for backward compatibility)
     Route::post('diamonds/search', [DiamondApiController::class, 'index'])->name('diamonds.search');
+    Route::post('diamonds/reservations', [DiamondApiController::class, 'reserve'])->name('diamonds.reservations.store');
     Route::get('diamonds/location-options', [DiamondApiController::class, 'locationOptions'])->name('diamonds.location-options');
     // API clients (DB driven external API source list)
     Route::get('diamonds/api-clients', [DiamondApiController::class, 'apiClients'])->name('diamonds.api-clients');

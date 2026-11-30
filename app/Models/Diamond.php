@@ -11,6 +11,19 @@ class Diamond extends Model
 
     protected $guarded = [];
 
+    protected function casts(): array
+    {
+        return [
+            'locked_at' => 'datetime',
+            'lock_expires_at' => 'datetime',
+        ];
+    }
+
+    public function reservationLogs()
+    {
+        return $this->hasMany(DiamondReservationLog::class);
+    }
+
     /**
      * Named fancy colours, matching the Inventory filter's Fancy Color palette.
      * "WHITE" here is a fancy colour grade, distinct from the D-Z white grades.

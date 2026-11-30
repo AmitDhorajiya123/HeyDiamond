@@ -382,10 +382,13 @@ class CsvImportService
                             $data['source_id'] = (int) $import->user_id;
                         }
 
-                        if (empty($data['stockNo'])) {
+                        $reportNo = trim((string) ($data['reportNo'] ?? ''));
+                        $stockNo = trim((string) ($data['stockNo'] ?? ''));
+
+                        if ($reportNo === '' && $stockNo === '') {
                             DB::table('import_items')->where('id', $item->id)->update([
                                 'status' => 'failed',
-                                'error_message' => 'Missing Stock ID / stockNo.',
+                                'error_message' => 'Missing Report No / Stock ID.',
                                 'updated_at' => now()->toDateTimeString(),
                             ]);
                             $failed++;
@@ -393,14 +396,23 @@ class CsvImportService
                             continue;
                         }
 
-                        // stockNo is UNIQUE in diamonds, so re-runs update
-                        // instead of creating duplicates.
-                        $diamond = Diamond::query()->updateOrCreate(
-                            ['stockNo' => $data['stockNo']],
-                            $data
-                        );
+                        // Report No is the primary identity; Stock No is only
+                        // used when the supplier file has no report number.
+                        $diamond = $reportNo !== ''
+                            ? Diamond::query()->where('reportNo', $reportNo)->first()
+                            : null;
 
-                        $action = $diamond->wasRecentlyCreated ? 'added' : 'updated';
+                        if (! $diamond && $stockNo !== '') {
+                            $diamond = Diamond::query()->where('stockNo', $stockNo)->first();
+                        }
+
+                        if ($diamond) {
+                            $diamond->fill($data)->save();
+                            $action = 'updated';
+                        } else {
+                            $diamond = Diamond::query()->create($data);
+                            $action = 'added';
+                        }
 
                         DB::table('import_items')->where('id', $item->id)->update([
                             'status' => 'processed',

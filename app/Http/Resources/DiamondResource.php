@@ -17,6 +17,8 @@ class DiamondResource extends JsonResource
     public function toArray(Request $request): array
     {
         $customer = $this->resolveMarkupCustomer($request);
+        $lockIsActive = $this->lock_status !== null
+            && ($this->lock_expires_at === null || $this->lock_expires_at->isFuture());
 
         return [
             'encrypted_id' => $this->encrypted_id ?? \App\Traits\EncryptedId::encryptIdStatic($this->id),
@@ -31,7 +33,18 @@ class DiamondResource extends JsonResource
                 : null,
             'markup_percent' => $this->resolveMarkupPercent($customer),
             'stockNo' => $this->stockNo,
-            'status' => $this->status,
+            // A reservation status takes precedence for all buyers. The
+            // supplier-provided status is retained separately for auditing.
+            'status' => $lockIsActive ? ucfirst($this->lock_status) : $this->status,
+            'supplier_status' => $this->status,
+            'lock_status' => $lockIsActive ? $this->lock_status : null,
+            'lock_expires_at' => $lockIsActive && $this->lock_expires_at
+                ? $this->lock_expires_at->toIso8601String()
+                : null,
+            'locked_at' => $lockIsActive && $this->locked_at
+                ? $this->locked_at->toIso8601String()
+                : null,
+            'locked_by_me' => $lockIsActive && (int) $this->locked_by_user_id === (int) optional($request->user())->id,
             'shape' => $this->shape,
             'Diamond_Type' => $this->Diamond_Type,
             'weight' => $this->weight,

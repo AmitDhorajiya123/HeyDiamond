@@ -8,12 +8,14 @@ use App\Http\Requests\Api\UpdateDiamondRequest;
 use App\Http\Resources\DiamondResource;
 use App\Models\ApiClient;
 use App\Models\Diamond;
+use App\Models\DiamondReservationLog;
 use App\Models\User;
 use App\Traits\EncryptedId;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\DB;
 
 class DiamondApiController extends Controller
 {
@@ -49,11 +51,11 @@ class DiamondApiController extends Controller
         $markupCustomer = $request->user();
         $customerEncryptedId = $request->input('customer_encrypted_id');
 
-        if (!empty($customerEncryptedId)) {
+        if (! empty($customerEncryptedId)) {
             $customerId = $this->decryptId($customerEncryptedId);
             $customer = $customerId !== null ? User::query()->find($customerId) : null;
 
-            if (!$customer) {
+            if (! $customer) {
                 abort(404, 'Customer not found.');
             }
 
@@ -71,9 +73,9 @@ class DiamondApiController extends Controller
 
         foreach ($numericFilterFields as $numericField) {
             foreach (['Min', 'Max'] as $suffix) {
-                $value = $request->input($numericField . $suffix);
+                $value = $request->input($numericField.$suffix);
 
-                if ($value !== null && $value !== '' && !is_numeric($value)) {
+                if ($value !== null && $value !== '' && ! is_numeric($value)) {
                     abort(422, "Invalid numeric value for {$numericField}{$suffix}.");
                 }
             }
@@ -87,7 +89,7 @@ class DiamondApiController extends Controller
         if (is_string($stockSearch) && ($stockSearch = trim(mb_substr($stockSearch, 0, 120))) !== '') {
             $query->where(function ($q) use ($stockSearch) {
                 $q->where('stockNo', 'like', "%{$stockSearch}%")
-                  ->orWhere('reportNo', 'like', "%{$stockSearch}%");
+                    ->orWhere('reportNo', 'like', "%{$stockSearch}%");
             });
         }
 
@@ -137,10 +139,10 @@ class DiamondApiController extends Controller
 
             $chunks = array_slice(array_values(array_unique($chunks)), 0, 50);
 
-            if (!empty($chunks)) {
+            if (! empty($chunks)) {
                 $query->where(function ($q) use ($column, $chunks) {
                     foreach ($chunks as $chunk) {
-                        $q->orWhere($column, 'like', '%' . $chunk . '%');
+                        $q->orWhere($column, 'like', '%'.$chunk.'%');
                     }
                 });
             }
@@ -168,13 +170,13 @@ class DiamondApiController extends Controller
             $terms = preg_split('/\s+/', $search, -1, PREG_SPLIT_NO_EMPTY) ?: [];
             $terms = array_slice($terms, 0, 5);
 
-            if (!empty($terms)) {
+            if (! empty($terms)) {
                 // Every term must match at least one column (e.g. "round vs1")
                 $query->where(function ($q) use ($searchColumns, $terms) {
                     foreach ($terms as $term) {
                         $q->where(function ($subQuery) use ($searchColumns, $term) {
                             foreach ($searchColumns as $column) {
-                                $subQuery->orWhere($column, 'like', '%' . $term . '%');
+                                $subQuery->orWhere($column, 'like', '%'.$term.'%');
                             }
                         });
                     }
@@ -297,7 +299,7 @@ class DiamondApiController extends Controller
             }
 
             $query->where('source_type', ApiClient::class)
-                  ->where('source_id', $apiClientId);
+                ->where('source_id', $apiClientId);
         }
 
         // Country / state / city are single location values and may contain commas.
@@ -313,7 +315,7 @@ class DiamondApiController extends Controller
                     return $item !== '';
                 }));
 
-                if (!empty($values)) {
+                if (! empty($values)) {
                     $query->whereIn($locationField, $values);
                 }
 
@@ -354,7 +356,7 @@ class DiamondApiController extends Controller
             // No color selected in White mode = no color restriction, so
             // location / shape / clarity / cut filters also return fancy-color
             // stones. Selecting specific white grades still filters D-Z.
-            if (!empty($selectedColors)) {
+            if (! empty($selectedColors)) {
                 $query->whereIn('color', $selectedColors);
             }
         } elseif ($colorMode === 'fancy') {
@@ -396,14 +398,14 @@ class DiamondApiController extends Controller
                                             ->orWhere('fancyColor', '');
                                     })->where('color', 'like', 'FANCY%');
                                     foreach ($fancyColors as $knownColor) {
-                                        $fancy->where('color', 'not like', '%' . $knownColor . '%');
+                                        $fancy->where('color', 'not like', '%'.$knownColor.'%');
                                     }
                                 });
                             });
                         } else {
                             $q->orWhere(function ($sub) use ($color) {
                                 $sub->where('fancyColor', $color)
-                                    ->orWhere('color', 'like', '%' . $color . '%');
+                                    ->orWhere('color', 'like', '%'.$color.'%');
                             });
                         }
                     }
@@ -424,7 +426,7 @@ class DiamondApiController extends Controller
             return $item !== '';
         }));
 
-        if (!empty($labValues)) {
+        if (! empty($labValues)) {
             $knownLabs = ['IGI', 'GIA', 'GCAL', 'SGL'];
             $labLookup = array_map('strtoupper', $labValues);
             $exactLabs = array_values(array_diff($labLookup, ['NONE', 'OTHER']));
@@ -440,11 +442,11 @@ class DiamondApiController extends Controller
                 $hasOtherLab,
                 $knownLabs
             ) {
-                if (!empty($selectedKnownLabs)) {
+                if (! empty($selectedKnownLabs)) {
                     $q->orWhereIn('lab', $selectedKnownLabs);
                 }
 
-                if (!empty($selectedExactLabs)) {
+                if (! empty($selectedExactLabs)) {
                     $q->orWhereIn('lab', $selectedExactLabs);
                 }
 
@@ -480,7 +482,7 @@ class DiamondApiController extends Controller
             $normalizedRanges = [];
 
             foreach (array_slice($sizeRanges, 0, 8) as $range) {
-                if (!is_array($range)) {
+                if (! is_array($range)) {
                     continue;
                 }
 
@@ -498,7 +500,7 @@ class DiamondApiController extends Controller
                 $normalizedRanges[] = [$min, $max];
             }
 
-            if (!empty($normalizedRanges)) {
+            if (! empty($normalizedRanges)) {
                 $hasSizeRanges = true;
 
                 $query->where(function ($q) use ($normalizedRanges) {
@@ -523,8 +525,8 @@ class DiamondApiController extends Controller
                 continue;
             }
 
-            $min = $request->input($field . 'Min');
-            $max = $request->input($field . 'Max');
+            $min = $request->input($field.'Min');
+            $max = $request->input($field.'Max');
 
             if ($min !== null && $min !== '') {
                 $query->whereRaw("CAST(`{$field}` AS DECIMAL(12,3)) >= ?", [(float) $min]);
@@ -539,7 +541,7 @@ class DiamondApiController extends Controller
         $keyToSymbole = $request->input('keyToSymbole');
 
         if (is_string($keyToSymbole) && ($keyToSymbole = trim(mb_substr($keyToSymbole, 0, 120))) !== '') {
-            $query->where('keyToSymbole', 'like', '%' . $keyToSymbole . '%');
+            $query->where('keyToSymbole', 'like', '%'.$keyToSymbole.'%');
         }
 
         // Stone availability flags
@@ -581,12 +583,12 @@ class DiamondApiController extends Controller
             return $symbol !== '';
         }));
 
-        if (!empty($symbols)) {
+        if (! empty($symbols)) {
             $symbolMode = $request->input('symbolMode', 'contains');
 
             if ($symbolMode === 'not_contains') {
                 foreach ($symbols as $symbol) {
-                    $query->whereRaw("COALESCE(`keyToSymbole`, '') NOT LIKE ?", ['%' . $symbol . '%']);
+                    $query->whereRaw("COALESCE(`keyToSymbole`, '') NOT LIKE ?", ['%'.$symbol.'%']);
                 }
             } elseif ($symbolMode === 'only_contains') {
                 // Keep rows whose symbol list is made up of the selected symbols only
@@ -602,7 +604,7 @@ class DiamondApiController extends Controller
             } else {
                 $query->where(function ($q) use ($symbols) {
                     foreach ($symbols as $symbol) {
-                        $q->orWhere('keyToSymbole', 'like', '%' . $symbol . '%');
+                        $q->orWhere('keyToSymbole', 'like', '%'.$symbol.'%');
                     }
                 });
             }
@@ -673,7 +675,7 @@ class DiamondApiController extends Controller
     {
         $diamond = $this->findByEncryptedId(Diamond::class, $encrypted_id);
 
-        if (!$diamond) {
+        if (! $diamond) {
             return response()->json([
                 'success' => false,
                 'message' => 'Diamond not found.',
@@ -695,7 +697,7 @@ class DiamondApiController extends Controller
     {
         $diamond = $this->findByEncryptedId(Diamond::class, $encrypted_id);
 
-        if (!$diamond) {
+        if (! $diamond) {
             return response()->json([
                 'success' => false,
                 'message' => 'Diamond not found.',
@@ -713,13 +715,127 @@ class DiamondApiController extends Controller
     }
 
     /**
+     * Atomically reserve a group of available diamonds for the authenticated
+     * user. Memo expires in 12h, Hold in 6h, and Confirm stays blocked until
+     * it is explicitly released by a future order/cancellation workflow.
+     */
+    public function reserve(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'action' => ['required', 'in:memo,hold,confirm'],
+            'diamond_ids' => ['required', 'array', 'min:1', 'max:100'],
+            'diamond_ids.*' => ['required', 'string', 'max:500'],
+        ]);
+
+        $ids = [];
+        foreach (array_unique($validated['diamond_ids']) as $encryptedId) {
+            $id = $this->decryptId($encryptedId);
+            if ($id === null) {
+                return response()->json(['success' => false, 'message' => 'One or more selected diamonds are invalid.'], 422);
+            }
+            $ids[] = $id;
+        }
+
+        $ids = array_values(array_unique($ids));
+        $action = $validated['action'];
+        $now = now();
+        $expiresAt = match ($action) {
+            'memo' => $now->copy()->addHours(12),
+            'hold' => $now->copy()->addHours(6),
+            default => null,
+        };
+
+        $result = DB::transaction(function () use ($ids, $action, $now, $expiresAt, $request) {
+            $diamonds = Diamond::query()
+                ->whereIn('id', $ids)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('id');
+
+            $conflicts = [];
+            foreach ($ids as $id) {
+                $diamond = $diamonds->get($id);
+                if (! $diamond) {
+                    $conflicts[] = ['id' => $id, 'reason' => 'not_found'];
+                    continue;
+                }
+
+                if ($diamond->lock_status !== null) {
+                    if ($diamond->lock_expires_at !== null && $diamond->lock_expires_at->lte($now)) {
+                        $this->expireReservation($diamond, $now);
+                    } else {
+                        $conflicts[] = ['stock_no' => $diamond->stockNo, 'status' => $diamond->lock_status];
+                    }
+                }
+            }
+
+            if ($conflicts !== []) {
+                return ['conflicts' => $conflicts];
+            }
+
+            foreach ($diamonds as $diamond) {
+                $diamond->update([
+                    'lock_status' => $action,
+                    'locked_by_user_id' => $request->user()->id,
+                    'locked_at' => $now,
+                    'lock_expires_at' => $expiresAt,
+                ]);
+
+                DiamondReservationLog::create([
+                    'diamond_id' => $diamond->id,
+                    'user_id' => $request->user()->id,
+                    'action' => $action,
+                    'status' => $action,
+                    'locked_at' => $now,
+                    'expires_at' => $expiresAt,
+                ]);
+            }
+
+            return ['locked' => $diamonds->count()];
+        }, 3);
+
+        if (isset($result['conflicts'])) {
+            return response()->json([
+                'success' => false,
+                'message' => 'None of the selected diamonds were reserved because one or more are already locked.',
+                'conflicts' => $result['conflicts'],
+            ], 409);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => ucfirst($action).' applied to '.$result['locked'].' diamond(s).',
+            'expires_at' => $expiresAt?->toIso8601String(),
+        ]);
+    }
+
+    /** Release an expired reservation and close its audit record. */
+    private function expireReservation(Diamond $diamond, $now): void
+    {
+        DiamondReservationLog::query()
+            ->where('diamond_id', $diamond->id)
+            ->whereNull('unlocked_at')
+            ->latest('id')
+            ->first()
+            ?->update(['unlocked_at' => $now, 'unlock_reason' => 'expired']);
+
+        $diamond->update([
+            'lock_status' => null,
+            'locked_by_user_id' => null,
+            'locked_at' => null,
+            'lock_expires_at' => null,
+        ]);
+    }
+
+    /**
      * Remove the specified diamond from storage.
      */
     public function destroy(string $encrypted_id): JsonResponse
     {
         $diamond = $this->findByEncryptedId(Diamond::class, $encrypted_id);
 
-        if (!$diamond) {
+        if (! $diamond) {
             return response()->json([
                 'success' => false,
                 'message' => 'Diamond not found.',
@@ -746,16 +862,16 @@ class DiamondApiController extends Controller
 
         // Try GET first, fallback to POST if 405 or unsuccessful
         $response = $http->get($url);
-        if (!$response->successful()) {
+        if (! $response->successful()) {
             $response = $http->post($url);
         }
 
-        if (!$response->successful()) {
-            throw new \Exception("Failed to fetch data from API ({$url}). Status: " . $response->status());
+        if (! $response->successful()) {
+            throw new \Exception("Failed to fetch data from API ({$url}). Status: ".$response->status());
         }
 
         $diamonds = $response->json();
-        if (!is_array($diamonds)) {
+        if (! is_array($diamonds)) {
             throw new \Exception("Invalid data format received from API ({$url}).");
         }
 
@@ -786,54 +902,54 @@ class DiamondApiController extends Controller
 
         $count = 0;
         foreach ($data as $item) {
-            if (!is_array($item)) {
+            if (! is_array($item)) {
                 continue;
             }
 
             $stockNo = $item['stockNo'] ?? $item['MFGID'] ?? $item['ReportNo'] ?? null;
-            if (!$stockNo) {
+            if (! $stockNo) {
                 continue;
             }
 
-            if (!isset($item['stockNo'])) {
+            if (! isset($item['stockNo'])) {
                 $mappedData = [
-                    'stockNo'               => (string) $stockNo,
-                    'status'                => $item['StnStatus'] ?? null,
-                    'shape'                 => $item['Shape'] ?? null,
-                    'weight'                => isset($item['Cts']) ? (string) $item['Cts'] : null,
-                    'color'                 => $item['Color'] ?? null,
-                    'clarity'               => $item['Purity'] ?? null,
-                    'cut'                   => $item['Cut'] ?? null,
-                    'polish'                => $item['Polish'] ?? null,
-                    'symmetry'              => $item['Symm'] ?? null,
+                    'stockNo' => (string) $stockNo,
+                    'status' => $item['StnStatus'] ?? null,
+                    'shape' => $item['Shape'] ?? null,
+                    'weight' => isset($item['Cts']) ? (string) $item['Cts'] : null,
+                    'color' => $item['Color'] ?? null,
+                    'clarity' => $item['Purity'] ?? null,
+                    'cut' => $item['Cut'] ?? null,
+                    'polish' => $item['Polish'] ?? null,
+                    'symmetry' => $item['Symm'] ?? null,
                     'fluorescenceIntensity' => $item['Fls'] ?? null,
-                    'measurements'          => $item['Measurements'] ?? null,
-                    'BGM'                   => $item['BGM'] ?? null,
-                    'eyeClean'              => $item['EyeClean'] ?? null,
-                    'lab'                   => $item['Lab'] ?? null,
-                    'reportNo'              => isset($item['ReportNo']) ? (string) $item['ReportNo'] : null,
-                    'country'               => $item['Country'] ?? null,
-                    'treatment'             => $item['Treatment_value'] ?? $item['Treatment value'] ?? null,
-                    'ratio'                 => isset($item['RATIO']) ? (string) $item['RATIO'] : null,
-                    'rapPricePerCt'         => isset($item['RapValue']) ? (string) $item['RapValue'] : null,
-                    'depth'                 => isset($item['Depth']) ? (string) $item['Depth'] : null,
-                    'table'                 => isset($item['TablePer']) ? (string) $item['TablePer'] : null,
-                    'gridlePer'             => isset($item['DepthPer']) ? (string) $item['DepthPer'] : null,
-                    'girdleCondition'       => $item['Girdle'] ?? null,
-                    'culetSize'             => $item['Culet'] ?? null,
-                    'crownHeight'           => isset($item['CH']) ? (string) $item['CH'] : null,
-                    'crownAngle'            => isset($item['CA']) ? (string) $item['CA'] : null,
-                    'pavilionDepth'         => isset($item['PH']) ? (string) $item['PH'] : null,
-                    'pavilionAngle'         => isset($item['PA']) ? (string) $item['PA'] : null,
-                    'certiFile'             => $item['ReportLink'] ?? null,
-                    'videoLink'             => $item['VideoLink'] ?? null,
-                    'imageLink'             => $item['ImageLink'] ?? null,
-                    'heartAndArrow'         => $item['H&A'] ?? null,
-                    'length'                => isset($item['Length']) ? (string) $item['Length'] : null,
-                    'width'                 => isset($item['Width']) ? (string) $item['Width'] : null,
-                    'pricePerCt'            => isset($item['PartyRate']) ? (string) $item['PartyRate'] : null,
-                    'totalPrice'            => isset($item['PartyValue']) ? (string) $item['PartyValue'] : null,
-                    'discount'              => isset($item['PartyDisc']) ? (string) $item['PartyDisc'] : null,
+                    'measurements' => $item['Measurements'] ?? null,
+                    'BGM' => $item['BGM'] ?? null,
+                    'eyeClean' => $item['EyeClean'] ?? null,
+                    'lab' => $item['Lab'] ?? null,
+                    'reportNo' => isset($item['ReportNo']) ? (string) $item['ReportNo'] : null,
+                    'country' => $item['Country'] ?? null,
+                    'treatment' => $item['Treatment_value'] ?? $item['Treatment value'] ?? null,
+                    'ratio' => isset($item['RATIO']) ? (string) $item['RATIO'] : null,
+                    'rapPricePerCt' => isset($item['RapValue']) ? (string) $item['RapValue'] : null,
+                    'depth' => isset($item['Depth']) ? (string) $item['Depth'] : null,
+                    'table' => isset($item['TablePer']) ? (string) $item['TablePer'] : null,
+                    'gridlePer' => isset($item['DepthPer']) ? (string) $item['DepthPer'] : null,
+                    'girdleCondition' => $item['Girdle'] ?? null,
+                    'culetSize' => $item['Culet'] ?? null,
+                    'crownHeight' => isset($item['CH']) ? (string) $item['CH'] : null,
+                    'crownAngle' => isset($item['CA']) ? (string) $item['CA'] : null,
+                    'pavilionDepth' => isset($item['PH']) ? (string) $item['PH'] : null,
+                    'pavilionAngle' => isset($item['PA']) ? (string) $item['PA'] : null,
+                    'certiFile' => $item['ReportLink'] ?? null,
+                    'videoLink' => $item['VideoLink'] ?? null,
+                    'imageLink' => $item['ImageLink'] ?? null,
+                    'heartAndArrow' => $item['H&A'] ?? null,
+                    'length' => isset($item['Length']) ? (string) $item['Length'] : null,
+                    'width' => isset($item['Width']) ? (string) $item['Width'] : null,
+                    'pricePerCt' => isset($item['PartyRate']) ? (string) $item['PartyRate'] : null,
+                    'totalPrice' => isset($item['PartyValue']) ? (string) $item['PartyValue'] : null,
+                    'discount' => isset($item['PartyDisc']) ? (string) $item['PartyDisc'] : null,
                 ];
             } else {
                 $mappedData = array_intersect_key($item, array_flip($fillableColumns));
@@ -847,10 +963,24 @@ class DiamondApiController extends Controller
                 $mappedData['source_id'] = null;
             }
 
-            Diamond::updateOrCreate(
-                ['stockNo' => (string) $stockNo],
-                $mappedData
-            );
+            $reportNo = isset($mappedData['reportNo']) ? trim((string) $mappedData['reportNo']) : '';
+            $identityStockNo = trim((string) $stockNo);
+
+            // Report No is the primary identity; fall back to Stock No when
+            // the provider does not send a report number.
+            $diamond = $reportNo !== ''
+                ? Diamond::query()->where('reportNo', $reportNo)->first()
+                : null;
+
+            if (! $diamond && $identityStockNo !== '') {
+                $diamond = Diamond::query()->where('stockNo', $identityStockNo)->first();
+            }
+
+            if ($diamond) {
+                $diamond->fill($mappedData)->save();
+            } else {
+                Diamond::query()->create($mappedData);
+            }
             $count++;
         }
 
@@ -872,10 +1002,10 @@ class DiamondApiController extends Controller
 
         try {
             // Case 1: Specific API client requested
-            if (!empty($apiClientEncryptedId)) {
+            if (! empty($apiClientEncryptedId)) {
                 $apiClientId = $this->decryptId($apiClientEncryptedId);
                 $apiClient = $apiClientId !== null ? ApiClient::find($apiClientId) : null;
-                if (!$apiClient) {
+                if (! $apiClient) {
                     return response()->json([
                         'success' => false,
                         'message' => 'API client not found.',
@@ -883,6 +1013,7 @@ class DiamondApiController extends Controller
                 }
 
                 $count = $this->syncFromUrl($apiClient->url, (int) $apiClient->id);
+
                 return response()->json([
                     'success' => true,
                     'message' => "Successfully synced {$count} diamonds from {$apiClient->name}.",
@@ -891,8 +1022,8 @@ class DiamondApiController extends Controller
             }
 
             // Case 2: Specific source_url provided
-            if (!empty($url)) {
-                if (!filter_var($url, FILTER_VALIDATE_URL)) {
+            if (! empty($url)) {
+                if (! filter_var($url, FILTER_VALIDATE_URL)) {
                     return response()->json([
                         'success' => false,
                         'message' => 'Invalid API URL provided.',
@@ -901,6 +1032,7 @@ class DiamondApiController extends Controller
 
                 $apiClient = ApiClient::where('url', $url)->first();
                 $count = $this->syncFromUrl($url, $apiClient?->id);
+
                 return response()->json([
                     'success' => true,
                     'message' => "Successfully synced {$count} diamonds.",
@@ -916,7 +1048,9 @@ class DiamondApiController extends Controller
                 $errors = [];
 
                 foreach ($clients as $client) {
-                    if (empty($client->url)) continue;
+                    if (empty($client->url)) {
+                        continue;
+                    }
                     try {
                         $c = $this->syncFromUrl($client->url, (int) $client->id);
                         $totalCount += $c;
@@ -926,9 +1060,9 @@ class DiamondApiController extends Controller
                     }
                 }
 
-                $message = "Successfully synced {$totalCount} diamonds (" . implode(', ', $syncedClients) . ").";
-                if (!empty($errors)) {
-                    $message .= " Warnings: " . implode('; ', $errors);
+                $message = "Successfully synced {$totalCount} diamonds (".implode(', ', $syncedClients).').';
+                if (! empty($errors)) {
+                    $message .= ' Warnings: '.implode('; ', $errors);
                 }
 
                 return response()->json([
@@ -951,7 +1085,7 @@ class DiamondApiController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'success' => false,
-                'message' => 'An error occurred: ' . $e->getMessage(),
+                'message' => 'An error occurred: '.$e->getMessage(),
             ], 500);
         }
     }
@@ -996,7 +1130,7 @@ class DiamondApiController extends Controller
         $apiClientId = $this->decryptId($encrypted_id);
         $apiClient = $apiClientId !== null ? ApiClient::query()->find($apiClientId) : null;
 
-        if (!$apiClient) {
+        if (! $apiClient) {
             return response()->json([
                 'success' => false,
                 'message' => 'API client not found.',
@@ -1021,7 +1155,7 @@ class DiamondApiController extends Controller
         $apiClientId = $this->decryptId($encrypted_id);
         $apiClient = $apiClientId !== null ? ApiClient::query()->find($apiClientId) : null;
 
-        if (!$apiClient) {
+        if (! $apiClient) {
             return response()->json([
                 'success' => false,
                 'message' => 'API client not found.',

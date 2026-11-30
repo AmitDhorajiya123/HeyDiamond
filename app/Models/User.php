@@ -78,4 +78,9 @@ class User extends Authenticatable
     {
         return $this->morphMany(Diamond::class, 'source');
     }
+
+    public function diamondReservationLogs()
+    {
+        return $this->hasMany(DiamondReservationLog::class);
+    }
 }
