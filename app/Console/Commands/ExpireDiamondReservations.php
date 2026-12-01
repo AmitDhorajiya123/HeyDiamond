@@ -40,6 +40,17 @@ class ExpireDiamondReservations extends Command
                             ->first()
                             ?->update(['unlocked_at' => $now, 'unlock_reason' => 'expired']);
 
+                        DiamondReservationLog::create([
+                            'diamond_id' => $diamond->id,
+                            'user_id' => $diamond->locked_by_user_id,
+                            'action' => 'expired',
+                            'status' => 'available',
+                            'locked_at' => $diamond->locked_at,
+                            'expires_at' => $diamond->lock_expires_at,
+                            'unlocked_at' => $now,
+                            'unlock_reason' => 'expired',
+                        ]);
+
                         $diamond->update([
                             'lock_status' => null,
                             'locked_by_user_id' => null,

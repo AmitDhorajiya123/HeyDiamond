@@ -627,6 +627,46 @@ class DiamondApiController extends Controller
         return DiamondResource::collection($query->paginate($perPage));
     }
 
+    /** Reservation and automatic expiry history visible to the current user. */
+    public function transactions(Request $request): JsonResponse
+    {
+        $query = DiamondReservationLog::query()
+            ->with(['diamond.source', 'user:id,name,email'])
+            ->latest('id');
+
+        if (($request->user()->role ?? null) !== 'admin') {
+            $query->where('user_id', $request->user()->id);
+        }
+
+        $perPage = min(max((int) $request->input('per_page', 25), 1), 100);
+        $logs = $query->paginate($perPage);
+
+        $logs->getCollection()->transform(function (DiamondReservationLog $log) {
+            $diamond = $log->diamond
+                ? (new DiamondResource($log->diamond))->toArray(request())
+                : [];
+
+            return [
+                'id' => $log->id,
+                'diamond' => $diamond,
+                'diamond_encrypted_id' => $log->diamond ? $this->encryptId($log->diamond->id) : null,
+                'stock_no' => $log->diamond?->stockNo,
+                'report_no' => $log->diamond?->reportNo,
+                'action' => $log->action,
+                'status' => $log->status,
+                'user_name' => $log->user?->name,
+                'user_email' => $log->user?->email,
+                'locked_at' => $log->locked_at?->toIso8601String(),
+                'expires_at' => $log->expires_at?->toIso8601String(),
+                'unlocked_at' => $log->unlocked_at?->toIso8601String(),
+                'unlock_reason' => $log->unlock_reason,
+                'created_at' => $log->created_at?->toIso8601String(),
+            ];
+        });
+
+        return response()->json($logs);
+    }
+
     /**
      * Distinct country / state / city values used by the filter page.
      */
@@ -819,6 +859,17 @@ class DiamondApiController extends Controller
             ->latest('id')
             ->first()
             ?->update(['unlocked_at' => $now, 'unlock_reason' => 'expired']);
+
+        DiamondReservationLog::create([
+            'diamond_id' => $diamond->id,
+            'user_id' => $diamond->locked_by_user_id,
+            'action' => 'expired',
+            'status' => 'available',
+            'locked_at' => $diamond->locked_at,
+            'expires_at' => $diamond->lock_expires_at,
+            'unlocked_at' => $now,
+            'unlock_reason' => 'expired',
+        ]);
 
         $diamond->update([
             'lock_status' => null,
