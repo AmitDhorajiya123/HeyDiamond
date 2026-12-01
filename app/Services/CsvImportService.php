@@ -40,6 +40,7 @@ class CsvImportService
         'CITY' => 'city',
         'COUNTRY' => 'country',
         'REPORT#' => 'report_no',
+        'REPORT #' => 'report_no',
         'REPORT NO' => 'report_no',
         'REPORTNO' => 'report_no',
         'SHAPE' => 'shape',
@@ -53,6 +54,7 @@ class CsvImportService
         'FANCYCOLORINTENSITY' => 'fancy_color_intensity',
         'CLARITY' => 'clarity',
         'PR/CT' => 'price_per_ct',
+        'PR / CT' => 'price_per_ct',
         'PRICE/CT' => 'price_per_ct',
         'AMOUNT' => 'amount',
         'TOTAL PRICE' => 'amount',
@@ -208,6 +210,28 @@ class CsvImportService
             throw new RuntimeException('Unable to read the uploaded CSV.');
         }
 
+        // Excel exports from some systems use old Mac-style CR-only line
+        // endings. PHP's fgetcsv expects LF/CRLF and otherwise joins the
+        // header with the first data row (for example, Member Comments +
+        // PG-PV-1). Normalize only when the file is clearly CR-only.
+        $probe = fread($handle, 8192);
+        $firstCr = $probe === false ? false : strpos($probe, "\r");
+        $firstLf = $probe === false ? false : strpos($probe, "\n");
+        $crOnly = $firstCr !== false
+            && ($firstLf === false || $firstCr < $firstLf)
+            && substr($probe, $firstCr, 2) !== "\r\n";
+
+        if ($probe !== false && $crOnly) {
+            $contents = $probe.(stream_get_contents($handle) ?: '');
+            $contents = str_replace(["\r\n", "\r"], "\n", $contents);
+            fclose($handle);
+            $handle = fopen('php://temp', 'w+b');
+            fwrite($handle, $contents);
+            rewind($handle);
+        } else {
+            rewind($handle);
+        }
+
         // Strip UTF-8 BOM from the first header cell.
         $bom = fread($handle, 3);
         if ($bom !== "\xEF\xBB\xBF") {
@@ -218,6 +242,13 @@ class CsvImportService
         if (! $headers) {
             fclose($handle);
             throw new RuntimeException('The CSV file has no header row.');
+        }
+
+        // Some spreadsheet exports append empty columns after the final
+        // supplier header. They carry no data and should not make an otherwise
+        // valid 28-column supplier file fail validation.
+        while ($headers && trim((string) end($headers)) === '') {
+            array_pop($headers);
         }
 
         $columnIndexes = [];
@@ -275,6 +306,10 @@ class CsvImportService
 
                 if ($this->isEmptyRow($row)) {
                     continue;
+                }
+
+                while (count($row) > count($headers) && trim((string) end($row)) === '') {
+                    array_pop($row);
                 }
 
                 if (count($row) !== count($headers)) {
