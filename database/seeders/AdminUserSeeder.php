@@ -4,6 +4,8 @@ namespace Database\Seeders;
 
 use App\Models\User;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Facades\Hash;
+use Spatie\Permission\Models\Role;
 
 class AdminUserSeeder extends Seeder
 {
@@ -12,15 +14,19 @@ class AdminUserSeeder extends Seeder
      */
     public function run(): void
     {
-        User::updateOrCreate(
+        Role::findOrCreate('admin', 'api');
+
+        $user = User::firstOrCreate(
             ['email' => 'admin@heydiamond.com'],
             [
                 'name' => 'Admin',
                 'mobile_no' => null,
-                'password' => \Illuminate\Support\Facades\Hash::make('Admin@123'),
-                'role' => 'admin',
+                'password' => Hash::make('Admin@123'),
+                'account_type' => 'admin',
                 'status' => 'active',
             ]
         );
+
+        $user->syncRoles(['admin']);
     }
 }

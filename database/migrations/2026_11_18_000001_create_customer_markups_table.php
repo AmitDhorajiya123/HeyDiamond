@@ -22,7 +22,9 @@ return new class extends Migration
     public function up(): void
     {
         // The referenced table must be InnoDB before the child can reference it.
-        DB::statement('ALTER TABLE `users` ENGINE=InnoDB');
+        if (DB::getDriverName() === 'mysql') {
+            DB::statement('ALTER TABLE `users` ENGINE=InnoDB');
+        }
 
         Schema::create('customer_markups', function (Blueprint $table) {
             $table->engine = 'InnoDB';
@@ -47,6 +49,8 @@ return new class extends Migration
         Schema::dropIfExists('customer_markups');
 
         // Restore the original engine when this migration is rolled back.
-        DB::statement('ALTER TABLE `users` ENGINE=MyISAM');
+        if (DB::getDriverName() === 'mysql') {
+            DB::statement('ALTER TABLE `users` ENGINE=MyISAM');
+        }
     }
 };

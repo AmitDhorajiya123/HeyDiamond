@@ -14,7 +14,9 @@ return new class extends Migration
      */
     public function up(): void
     {
-        DB::statement('ALTER TABLE `diamonds` ENGINE=InnoDB');
+        if (DB::getDriverName() === 'mysql') {
+            DB::statement('ALTER TABLE `diamonds` ENGINE=InnoDB');
+        }
 
         Schema::create('featured_diamond_ads', function (Blueprint $table) {
             $table->engine = 'InnoDB';
@@ -34,6 +36,8 @@ return new class extends Migration
     {
         Schema::dropIfExists('featured_diamond_ads');
 
-        DB::statement('ALTER TABLE `diamonds` ENGINE=MyISAM');
+        if (DB::getDriverName() === 'mysql') {
+            DB::statement('ALTER TABLE `diamonds` ENGINE=MyISAM');
+        }
     }
 };

@@ -33,7 +33,7 @@ class CustomerMarkupApiController extends Controller
         $sortOrder = strtolower((string) $request->input('sort_order', 'asc')) === 'desc' ? 'desc' : 'asc';
 
         $query = User::query()
-            ->where('role', 'user')
+            ->where('account_type', 'user')
             ->with('markups');
 
         if ($search = trim((string) $request->input('search', ''))) {
@@ -74,7 +74,7 @@ class CustomerMarkupApiController extends Controller
         $limit = max(1, min($limit, 50));
 
         $query = User::query()
-            ->where('role', 'user')
+            ->where('account_type', 'user')
             ->select(['id', 'name', 'email']);
 
         if ($search = trim((string) $request->input('search', ''))) {
@@ -178,7 +178,7 @@ class CustomerMarkupApiController extends Controller
     {
         $customer = $this->findByEncryptedId(User::class, $encrypted_id);
 
-        if (!$customer || $customer->role !== 'user') {
+        if (!$customer || $customer->account_type !== 'user') {
             return null;
         }
 
@@ -196,7 +196,7 @@ class CustomerMarkupApiController extends Controller
             'encrypted_id' => $this->encryptId($customer->id),
             'name' => $customer->name,
             'email' => $customer->email,
-            'role' => $customer->role,
+            'role' => $customer->account_type,
             'status' => $customer->status,
             'markup' => (float) $customer->markup,
             'markups' => $customer->markups->map(function (CustomerMarkup $range) {

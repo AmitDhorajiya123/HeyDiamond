@@ -16,7 +16,9 @@ return new class extends Migration
      */
     public function up(): void
     {
-        DB::statement('ALTER TABLE `api_clients` ENGINE=InnoDB');
+        if (DB::getDriverName() === 'mysql') {
+            DB::statement('ALTER TABLE `api_clients` ENGINE=InnoDB');
+        }
 
         Schema::create('imports', function (Blueprint $table) {
             $table->engine = 'InnoDB';
@@ -65,6 +67,8 @@ return new class extends Migration
         Schema::dropIfExists('import_items');
         Schema::dropIfExists('imports');
 
-        DB::statement('ALTER TABLE `api_clients` ENGINE=MyISAM');
+        if (DB::getDriverName() === 'mysql') {
+            DB::statement('ALTER TABLE `api_clients` ENGINE=MyISAM');
+        }
     }
 };

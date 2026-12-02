@@ -12,7 +12,9 @@ class EnsureAdmin
     {
         $user = $request->user();
 
-        if (! $user || $user->role !== 'admin' || $user->status !== 'active') {
+        $isActive = $user && (! $user->status || strtolower($user->status) === 'active');
+
+        if (! $isActive || ! $user->hasAnyRole(['admin', 'super_admin'])) {
             return response()->json(['message' => 'Administrator access is required.'], 403);
         }
 

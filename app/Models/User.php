@@ -9,11 +9,14 @@ use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Laravel\Passport\HasApiTokens;
+use Spatie\Permission\Traits\HasRoles;
 
 class User extends Authenticatable
 {
     /** @use HasFactory<UserFactory> */
-    use HasApiTokens, HasFactory, Notifiable, SoftDeletes;
+    use HasApiTokens, HasFactory, Notifiable, SoftDeletes, HasRoles;
+
+    protected string $guard_name = 'api';
 
     /**
      * The attributes that are mass assignable.
@@ -24,7 +27,7 @@ class User extends Authenticatable
         'name',
         'email',
         'mobile_no',
-        'role',
+        'account_type',
         'markup',
         'status',
         'password',
@@ -82,5 +85,11 @@ class User extends Authenticatable
     public function diamondReservationLogs()
     {
         return $this->hasMany(DiamondReservationLog::class);
+    }
+
+    public function hasPermission(string $permission): bool
+    {
+        if ($this->hasRole('super_admin')) return true;
+        return $this->hasPermissionTo($permission);
     }
 }

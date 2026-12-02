@@ -14,8 +14,8 @@ use App\Traits\EncryptedId;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 
 class DiamondApiController extends Controller
 {
@@ -52,6 +52,12 @@ class DiamondApiController extends Controller
         $customerEncryptedId = $request->input('customer_encrypted_id');
 
         if (! empty($customerEncryptedId)) {
+            abort_unless(
+                $request->user()?->hasAnyRole(['admin', 'super_admin']),
+                403,
+                'Only administrators can preview another customer.'
+            );
+
             $customerId = $this->decryptId($customerEncryptedId);
             $customer = $customerId !== null ? User::query()->find($customerId) : null;
 
@@ -634,7 +640,7 @@ class DiamondApiController extends Controller
             ->with(['diamond.source', 'user:id,name,email'])
             ->latest('id');
 
-        if (($request->user()->role ?? null) !== 'admin') {
+        if (! $request->user()->hasAnyRole(['admin', 'super_admin'])) {
             $query->where('user_id', $request->user()->id);
         }
 
@@ -798,6 +804,7 @@ class DiamondApiController extends Controller
                 $diamond = $diamonds->get($id);
                 if (! $diamond) {
                     $conflicts[] = ['id' => $id, 'reason' => 'not_found'];
+
                     continue;
                 }
 
@@ -1144,16 +1151,18 @@ class DiamondApiController extends Controller
     /**
      * List all configured external API clients (DB driven source list).
      */
-    public function apiClients(): JsonResponse
+    public function apiClients(Request $request): JsonResponse
     {
+        $includeUrl = $request->user()?->hasAnyRole(['admin', 'super_admin']) ?? false;
+
         $apiClients = ApiClient::query()
             ->orderBy('id')
             ->get();
 
         return response()->json([
             'success' => true,
-            'data' => $apiClients->map(function (ApiClient $client) {
-                return $this->apiClientPayload($client);
+            'data' => $apiClients->map(function (ApiClient $client) use ($includeUrl) {
+                return $this->apiClientPayload($client, $includeUrl);
             })->values(),
         ]);
     }
@@ -1236,12 +1245,17 @@ class DiamondApiController extends Controller
     /**
      * Shape an API client for the frontend.
      */
-    private function apiClientPayload(ApiClient $apiClient): array
+    private function apiClientPayload(ApiClient $apiClient, bool $includeUrl = true): array
     {
-        return [
+        $payload = [
             'encrypted_id' => $this->encryptId($apiClient->id),
             'name' => $apiClient->name,
-            'url' => $apiClient->url,
         ];
+
+        if ($includeUrl) {
+            $payload['url'] = $apiClient->url;
+        }
+
+        return $payload;
     }
 }

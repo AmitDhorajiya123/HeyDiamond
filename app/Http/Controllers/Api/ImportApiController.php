@@ -338,7 +338,7 @@ class ImportApiController extends Controller
 
     private function isAdmin(Request $request): bool
     {
-        return strtolower((string) $request->user()?->role) === 'admin';
+        return $request->user()?->hasAnyRole(['admin', 'super_admin']) ?? false;
     }
 
     private function notFound(): JsonResponse

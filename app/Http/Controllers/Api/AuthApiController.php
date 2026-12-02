@@ -11,6 +11,8 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
+use Laravel\Passport\ClientRepository;
+use Spatie\Permission\Models\Role;
 
 class AuthApiController extends Controller
 {
@@ -22,18 +24,19 @@ class AuthApiController extends Controller
         $data = $request->validated();
 
         $user = User::create([
-            'name'      => $data['name'],
-            'email'     => $data['email'],
+            'name' => $data['name'],
+            'email' => $data['email'],
             'mobile_no' => $data['mobile_no'] ?? null,
-            'password'  => $data['password'],
-            'role'      => 'user',
-            'status'    => 'active',
+            'password' => $data['password'],
+            'account_type' => 'user',
+            'status' => 'active',
         ]);
+        $user->assignRole(Role::findOrCreate('user', 'api'));
 
         return response()->json([
             'success' => true,
             'message' => 'Registration successful. Please login to continue.',
-            'data'    => new UserResource($user),
+            'data' => new UserResource($user->load(['roles.permissions', 'permissions'])),
         ], 201);
     }
 
@@ -61,7 +64,7 @@ class AuthApiController extends Controller
         }
 
         // Ensure Passport Personal Access Client exists
-        $clientRepo = app(\Laravel\Passport\ClientRepository::class);
+        $clientRepo = app(ClientRepository::class);
         try {
             $clientRepo->personalAccessClient('users');
         } catch (\Throwable $e) {
@@ -78,7 +81,7 @@ class AuthApiController extends Controller
             'data' => [
                 'token_type' => 'Bearer',
                 'access_token' => $accessToken,
-                'user' => new UserResource($user),
+                'user' => new UserResource($user->load(['roles.permissions', 'permissions'])),
             ],
         ], 200);
     }
@@ -93,7 +96,7 @@ class AuthApiController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'User profile retrieved successfully.',
-            'data' => new UserResource($user),
+            'data' => new UserResource($user->load(['roles.permissions', 'permissions'])),
         ], 200);
     }
 
@@ -114,55 +117,52 @@ class AuthApiController extends Controller
         ], 200);
     }
 
-
-
-
-public function testGet(): JsonResponse
-{
-    return $this->testExternalApi('GET');
-}
-
-public function testPost(): JsonResponse
-{
-    return $this->testExternalApi('POST');
-}
-
-private function testExternalApi(string $method): JsonResponse
-{
-    $url = 'https://noamdiamonds.com/apis/api/getStockN?auth_key=h3hqs2oimfnl';
-    // $url = 'https://shivkrishnadiamond.com/papi/get_stock';
-
-    try {
-        $http = Http::timeout(120);
-
-        // Only for local testing
-        if (app()->environment('local', 'development')) {
-            $http->withoutVerifying();
-        }
-
-        if ($method === 'GET') {
-            $response = $http->get($url);
-        } else {
-            $response = $http->post($url);
-        }
-
-        return response()->json([
-            'success' => $response->successful(),
-            'requested_method' => $method,
-            'requested_url' => $url,
-            'api_status' => $response->status(),
-            'api_headers' => $response->headers(),
-            'api_response' => $response->json() ?? $response->body(),
-        ], 200);
-
-    } catch (\Throwable $e) {
-
-        return response()->json([
-            'success' => false,
-            'requested_method' => $method,
-            'requested_url' => $url,
-            'error' => $e->getMessage(),
-        ], 500);
+    public function testGet(): JsonResponse
+    {
+        return $this->testExternalApi('GET');
     }
-}
+
+    public function testPost(): JsonResponse
+    {
+        return $this->testExternalApi('POST');
+    }
+
+    private function testExternalApi(string $method): JsonResponse
+    {
+        $url = 'https://noamdiamonds.com/apis/api/getStockN?auth_key=h3hqs2oimfnl';
+        // $url = 'https://shivkrishnadiamond.com/papi/get_stock';
+
+        try {
+            $http = Http::timeout(120);
+
+            // Only for local testing
+            if (app()->environment('local', 'development')) {
+                $http->withoutVerifying();
+            }
+
+            if ($method === 'GET') {
+                $response = $http->get($url);
+            } else {
+                $response = $http->post($url);
+            }
+
+            return response()->json([
+                'success' => $response->successful(),
+                'requested_method' => $method,
+                'requested_url' => $url,
+                'api_status' => $response->status(),
+                'api_headers' => $response->headers(),
+                'api_response' => $response->json() ?? $response->body(),
+            ], 200);
+
+        } catch (\Throwable $e) {
+
+            return response()->json([
+                'success' => false,
+                'requested_method' => $method,
+                'requested_url' => $url,
+                'error' => $e->getMessage(),
+            ], 500);
+        }
+    }
 }
