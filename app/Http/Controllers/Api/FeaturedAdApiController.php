@@ -21,7 +21,14 @@ class FeaturedAdApiController extends Controller
      */
     public function index(Request $request): JsonResponse
     {
+        // Repair stale rows left by older databases/imports where the foreign
+        // key was not enforced. These rows must not consume one of the slots.
+        FeaturedDiamondAd::query()
+            ->whereDoesntHave('diamond')
+            ->delete();
+
         $ads = FeaturedDiamondAd::query()
+            ->whereHas('diamond')
             ->with('diamond')
             ->orderBy('position')
             ->orderBy('id')
@@ -55,7 +62,10 @@ class FeaturedAdApiController extends Controller
             ], 404);
         }
 
-        $existing = FeaturedDiamondAd::query()->where('diamond_id', $diamond->id)->first();
+        $existing = FeaturedDiamondAd::query()
+            ->where('diamond_id', $diamond->id)
+            ->whereHas('diamond')
+            ->first();
 
         if ($existing) {
             return response()->json([
@@ -67,7 +77,11 @@ class FeaturedAdApiController extends Controller
 
         // Slots are fixed: removing slot 1 leaves it empty, slots 2 and 3 do
         // not shift. New ads fill either the requested slot or the first free one.
-        $taken = FeaturedDiamondAd::query()->pluck('position')->map(fn ($p) => (int) $p)->all();
+        $taken = FeaturedDiamondAd::query()
+            ->whereHas('diamond')
+            ->pluck('position')
+            ->map(fn ($p) => (int) $p)
+            ->all();
 
         if (count($taken) >= self::MAX_ADS) {
             return response()->json([

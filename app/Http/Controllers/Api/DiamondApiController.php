@@ -287,6 +287,35 @@ class DiamondApiController extends Controller
                 $fancyIntensityValues = $values;
             }
 
+            // Memo, Hold and Confirm are temporary reservation states stored
+            // in lock_status; the other inventory statuses live in status.
+            if ($field === 'status') {
+                $temporaryStatuses = array_values(array_intersect(
+                    array_map('strtolower', $values),
+                    ['memo', 'hold', 'confirm']
+                ));
+                $inventoryStatuses = array_values(array_filter(
+                    $values,
+                    fn ($status) => ! in_array(strtolower($status), ['memo', 'hold', 'confirm'], true)
+                ));
+                $inventoryStatuses = array_map('strtolower', $inventoryStatuses);
+
+                $query->where(function ($statusQuery) use ($temporaryStatuses, $inventoryStatuses) {
+                    if (! empty($temporaryStatuses)) {
+                        $placeholders = implode(',', array_fill(0, count($temporaryStatuses), '?'));
+                        $statusQuery->whereRaw('LOWER(lock_status) IN ('.$placeholders.')', $temporaryStatuses);
+                    }
+
+                    if (! empty($inventoryStatuses)) {
+                        $placeholders = implode(',', array_fill(0, count($inventoryStatuses), '?'));
+                        $method = ! empty($temporaryStatuses) ? 'orWhereRaw' : 'whereRaw';
+                        $statusQuery->{$method}('LOWER(status) IN ('.$placeholders.')', $inventoryStatuses);
+                    }
+                });
+
+                continue;
+            }
+
             if (count($values) === 1) {
                 $query->where($field, $values[0]);
             } else {
