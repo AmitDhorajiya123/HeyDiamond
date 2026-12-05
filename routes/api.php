@@ -93,6 +93,8 @@ Route::middleware('auth:api')->group(function () {
     |----------------------------------------------------------------------
     */
     Route::middleware('tab:transactions')->group(function () {
+        Route::get('diamonds/reservations', [DiamondApiController::class, 'reservations'])->name('diamonds.reservations.index');
+        Route::post('diamonds/reservations/confirm', [DiamondApiController::class, 'confirmReservations'])->name('diamonds.reservations.confirm');
         Route::get('diamonds/transactions', [DiamondApiController::class, 'transactions'])->name('diamonds.transactions.index');
     });
 

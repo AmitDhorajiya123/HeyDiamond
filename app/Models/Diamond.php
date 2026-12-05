@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class Diamond extends Model
 {
@@ -49,6 +50,12 @@ class Diamond extends Model
 
         $this->attributes['lock_status'] = $value;
     }
+
+    public function lockedByUser(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'locked_by_user_id');
+    }
+
     public function reservationLogs()
     {
         return $this->hasMany(DiamondReservationLog::class);

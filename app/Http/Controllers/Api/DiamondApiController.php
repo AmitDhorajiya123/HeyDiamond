@@ -11,10 +11,12 @@ use App\Models\Diamond;
 use App\Models\DiamondReservationLog;
 use App\Models\User;
 use App\Traits\EncryptedId;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Http;
 
 class DiamondApiController extends Controller
@@ -697,8 +699,60 @@ class DiamondApiController extends Controller
     public function transactions(Request $request): JsonResponse
     {
         $query = DiamondReservationLog::query()
+            ->addSelect([
+                'previous_status' => DB::table('diamond_reservation_logs as previous_logs')
+                    ->select('previous_logs.status')
+                    ->whereColumn('previous_logs.diamond_id', 'diamond_reservation_logs.diamond_id')
+                    ->whereColumn('previous_logs.id', '<', 'diamond_reservation_logs.id')
+                    ->orderByDesc('previous_logs.id')
+                    ->limit(1),
+            ])
             ->with(['diamond.source', 'user:id,name,email'])
             ->latest('id');
+
+        $request->validate(['search' => ['nullable', 'string', 'max:120']]);
+        $search = trim((string) $request->query('search', ''));
+
+        if ($search !== '') {
+            $like = '%'.$search.'%';
+            $logColumns = Schema::getColumnListing((new DiamondReservationLog())->getTable());
+            $diamondColumns = Schema::getColumnListing((new Diamond())->getTable());
+
+            $query->where(function (Builder $searchQuery) use ($like, $search, $logColumns, $diamondColumns) {
+                foreach ($logColumns as $column) {
+                    $searchQuery->orWhere('diamond_reservation_logs.'.$column, 'like', $like);
+                }
+
+                $searchQuery->orWhereRaw(
+                    "COALESCE((SELECT previous_logs.status
+                        FROM diamond_reservation_logs AS previous_logs
+                        WHERE previous_logs.diamond_id = diamond_reservation_logs.diamond_id
+                            AND previous_logs.id < diamond_reservation_logs.id
+                        ORDER BY previous_logs.id DESC
+                        LIMIT 1), 'available') LIKE ?",
+                    [$like]
+                );
+
+                $searchQuery->orWhereHas('user', function (Builder $userQuery) use ($like) {
+                    $userQuery->where('name', 'like', $like)
+                        ->orWhere('email', 'like', $like);
+                });
+
+                $searchQuery->orWhereHas('diamond', function (Builder $diamondQuery) use ($like, $diamondColumns) {
+                    $diamondQuery->where(function (Builder $diamondFields) use ($like, $diamondColumns) {
+                        foreach ($diamondColumns as $column) {
+                            $diamondFields->orWhere('diamonds.'.$column, 'like', $like);
+                        }
+                    })->orWhereHasMorph('source', [ApiClient::class, User::class], function (Builder $sourceQuery) use ($like) {
+                        $sourceQuery->where('name', 'like', $like);
+                    });
+                });
+
+                if (stripos('System', $search) !== false) {
+                    $searchQuery->orWhereNull('diamond_reservation_logs.user_id');
+                }
+            });
+        }
 
         if (! $request->user()->hasAnyRole(['admin', 'super_admin'])) {
             $query->where('user_id', $request->user()->id);
@@ -718,6 +772,7 @@ class DiamondApiController extends Controller
                 'diamond_encrypted_id' => $log->diamond ? $this->encryptId($log->diamond->id) : null,
                 'stock_no' => $log->diamond?->stockNo,
                 'report_no' => $log->diamond?->reportNo,
+                'previous_status' => $log->previous_status ?: 'available',
                 'action' => $log->action,
                 'status' => $log->status,
                 'user_name' => $log->user?->name,
@@ -733,6 +788,207 @@ class DiamondApiController extends Controller
         return response()->json($logs);
     }
 
+    /** Build the active reservation scope shared by the management list and counts. */
+    private function reservationManagementQuery(Request $request): Builder
+    {
+        $query = Diamond::query()
+            ->with(['source', 'lockedByUser:id,name,email'])
+            ->whereRaw('LOWER(TRIM(status)) IN (?, ?, ?)', ['memo', 'hold', 'confirm'])
+            ->where(function ($activeReservations) {
+                $activeReservations->whereNull('lock_expires_at')
+                    ->orWhere('lock_expires_at', '>', now());
+            });
+
+        if (! $request->user()->hasAnyRole(['admin', 'super_admin'])) {
+            $query->where('locked_by_user_id', $request->user()->id);
+        }
+
+        return $query;
+    }
+
+    /** Return current Memo, Hold and Confirm records for the management tabs. */
+    public function reservations(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'status' => ['required', 'in:memo,hold,confirm'],
+            'search' => ['nullable', 'string', 'max:120'],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
+        ]);
+
+        $query = $this->reservationManagementQuery($request);
+        $search = trim((string) ($validated['search'] ?? ''));
+
+        if ($search !== '') {
+            $query->where(function ($searchQuery) use ($search) {
+                $searchQuery->where('stockNo', 'like', '%'.$search.'%')
+                    ->orWhere('reportNo', 'like', '%'.$search.'%');
+            });
+        }
+
+        $counts = [];
+        foreach (['memo', 'hold', 'confirm'] as $status) {
+            $counts[$status] = (clone $query)
+                ->whereRaw('LOWER(TRIM(status)) = ?', [$status])
+                ->count();
+        }
+
+        $perPage = (int) ($validated['per_page'] ?? 25);
+        $reservations = $query
+            ->whereRaw('LOWER(TRIM(status)) = ?', [$validated['status']])
+            ->orderByDesc('locked_at')
+            ->orderByDesc('id')
+            ->paginate($perPage);
+
+        $data = $reservations->getCollection()->map(function (Diamond $diamond) use ($request) {
+            return array_merge(
+                (new DiamondResource($diamond))->toArray($request),
+                ['locked_by_user_name' => $diamond->lockedByUser?->name]
+            );
+        })->values();
+
+        return response()->json([
+            'data' => $data,
+            'meta' => [
+                'current_page' => $reservations->currentPage(),
+                'last_page' => $reservations->lastPage(),
+                'per_page' => $reservations->perPage(),
+                'total' => $reservations->total(),
+            ],
+            'counts' => $counts,
+        ]);
+    }
+
+    /**
+     * Promote one or more of the current user's Memo/Hold reservations to Confirm.
+     * Administrators may perform the transition for any active reservation.
+     */
+    public function confirmReservations(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'diamond_ids' => ['required', 'array', 'min:1', 'max:100'],
+            'diamond_ids.*' => ['required', 'string', 'max:500'],
+        ]);
+
+        $ids = [];
+        foreach (array_unique($validated['diamond_ids']) as $encryptedId) {
+            $id = $this->decryptId($encryptedId);
+            if ($id === null) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'One or more selected diamonds are invalid.',
+                ], 422);
+            }
+            $ids[] = $id;
+        }
+
+        $ids = array_values(array_unique($ids));
+        $now = now();
+        $isAdmin = $request->user()->hasAnyRole(['admin', 'super_admin']);
+
+        $result = DB::transaction(function () use ($ids, $now, $isAdmin, $request) {
+            $diamonds = Diamond::query()
+                ->whereIn('id', $ids)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('id');
+
+            $targets = [];
+            $expired = [];
+            $conflicts = [];
+            $forbidden = false;
+
+            foreach ($ids as $id) {
+                $diamond = $diamonds->get($id);
+                if (! $diamond) {
+                    $conflicts[] = ['id' => $id, 'reason' => 'not_found'];
+                    continue;
+                }
+
+                if (! $isAdmin && (int) $diamond->locked_by_user_id !== (int) $request->user()->id) {
+                    $forbidden = true;
+                    continue;
+                }
+
+                $status = strtolower(trim((string) $diamond->status));
+                if (! in_array($status, ['memo', 'hold'], true)) {
+                    $conflicts[] = ['stock_no' => $diamond->stockNo, 'reason' => 'status_changed'];
+                    continue;
+                }
+
+                if ($diamond->lock_expires_at !== null && $diamond->lock_expires_at->lte($now)) {
+                    $expired[] = $diamond;
+                    $conflicts[] = ['stock_no' => $diamond->stockNo, 'reason' => 'expired'];
+                    continue;
+                }
+
+                $targets[] = $diamond;
+            }
+
+            if ($forbidden) {
+                return ['forbidden' => true];
+            }
+
+            foreach ($expired as $diamond) {
+                $this->expireReservation($diamond, $now);
+            }
+
+            if ($conflicts !== []) {
+                return ['conflicts' => $conflicts];
+            }
+
+            foreach ($targets as $diamond) {
+                DiamondReservationLog::query()
+                    ->where('diamond_id', $diamond->id)
+                    ->whereIn('action', ['memo', 'hold'])
+                    ->whereNull('unlocked_at')
+                    ->update([
+                        'unlocked_at' => $now,
+                        'unlock_reason' => 'confirmed',
+                        'updated_at' => $now,
+                    ]);
+
+                $diamond->update([
+                    'status' => 'confirm',
+                    'lock_status' => 'confirm',
+                    'locked_at' => $now,
+                    'lock_expires_at' => null,
+                ]);
+
+                DiamondReservationLog::create([
+                    'diamond_id' => $diamond->id,
+                    'user_id' => $request->user()->id,
+                    'action' => 'confirm',
+                    'status' => 'confirm',
+                    'locked_at' => $now,
+                ]);
+            }
+
+            return ['confirmed' => count($targets)];
+        }, 3);
+
+        if (! empty($result['forbidden'])) {
+            return response()->json([
+                'success' => false,
+                'message' => 'You can only confirm reservations made by your account.',
+            ], 403);
+        }
+
+        if (! empty($result['conflicts'])) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Some diamonds are no longer in an active Memo or Hold status.',
+                'conflicts' => $result['conflicts'],
+            ], 409);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Confirmed '.$result['confirmed'].' diamond(s).',
+            'confirmed' => $result['confirmed'],
+            'status' => 'confirm',
+        ]);
+    }
     /**
      * Distinct country / state / city values used by the filter page.
      */
