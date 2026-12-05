@@ -89,6 +89,31 @@ class DiamondApiController extends Controller
 
         $query = Diamond::with('source');
 
+        $isAdmin = $request->user()?->hasAnyRole(['admin', 'super_admin']) ?? false;
+
+        if (! $isAdmin) {
+            // Hide active reservations using both persisted status fields. Expired
+            // Memo/Hold rows become visible before the scheduler clears old locks.
+            $query->where(function ($visibleDiamonds) {
+                $visibleDiamonds->where(function ($visibleMainStatus) {
+                    $visibleMainStatus->whereNull('status')
+                        ->orWhereRaw('LOWER(TRIM(status)) NOT IN (?, ?, ?)', ['memo', 'hold', 'confirm'])
+                        ->orWhere(function ($expiredMainStatus) {
+                            $expiredMainStatus->whereRaw('LOWER(TRIM(status)) IN (?, ?, ?)', ['memo', 'hold', 'confirm'])
+                                ->whereNotNull('lock_expires_at')
+                                ->where('lock_expires_at', '<=', now());
+                        });
+                })->where(function ($visibleLockStatus) {
+                    $visibleLockStatus->whereNull('lock_status')
+                        ->orWhereRaw('LOWER(TRIM(lock_status)) NOT IN (?, ?, ?)', ['memo', 'hold', 'confirm'])
+                        ->orWhere(function ($expiredLock) {
+                            $expiredLock->whereRaw('LOWER(TRIM(lock_status)) IN (?, ?, ?)', ['memo', 'hold', 'confirm'])
+                                ->whereNotNull('lock_expires_at')
+                                ->where('lock_expires_at', '<=', now());
+                        });
+                });
+            });
+        }
         // Filter page "Stock ID / Certificate #" search (stockNo OR reportNo only)
         $stockSearch = $request->input('stockSearch');
 
@@ -303,13 +328,19 @@ class DiamondApiController extends Controller
                 $query->where(function ($statusQuery) use ($temporaryStatuses, $inventoryStatuses) {
                     if (! empty($temporaryStatuses)) {
                         $placeholders = implode(',', array_fill(0, count($temporaryStatuses), '?'));
-                        $statusQuery->whereRaw('LOWER(lock_status) IN ('.$placeholders.')', $temporaryStatuses);
+                        $statusQuery->where(function ($activeLockQuery) use ($placeholders, $temporaryStatuses) {
+                            $activeLockQuery->whereRaw('LOWER(TRIM(status)) IN ('.$placeholders.')', $temporaryStatuses)
+                                ->where(function ($expiryQuery) {
+                                    $expiryQuery->whereNull('lock_expires_at')
+                                        ->orWhere('lock_expires_at', '>', now());
+                                });
+                        });
                     }
 
                     if (! empty($inventoryStatuses)) {
                         $placeholders = implode(',', array_fill(0, count($inventoryStatuses), '?'));
                         $method = ! empty($temporaryStatuses) ? 'orWhereRaw' : 'whereRaw';
-                        $statusQuery->{$method}('LOWER(status) IN ('.$placeholders.')', $inventoryStatuses);
+                        $statusQuery->{$method}('LOWER(TRIM(status)) IN ('.$placeholders.')', $inventoryStatuses);
                     }
                 });
 
@@ -852,6 +883,7 @@ class DiamondApiController extends Controller
 
             foreach ($diamonds as $diamond) {
                 $diamond->update([
+                    'status' => $action,
                     'lock_status' => $action,
                     'locked_by_user_id' => $request->user()->id,
                     'locked_at' => $now,
@@ -908,6 +940,7 @@ class DiamondApiController extends Controller
         ]);
 
         $diamond->update([
+            'status' => 'available',
             'lock_status' => null,
             'locked_by_user_id' => null,
             'locked_at' => null,
@@ -1042,6 +1075,13 @@ class DiamondApiController extends Controller
                 $mappedData = array_intersect_key($item, array_flip($fillableColumns));
             }
 
+            if (isset($mappedData['status']) && is_string($mappedData['status'])) {
+                $normalizedStatus = strtolower(trim($mappedData['status']));
+                if (in_array($normalizedStatus, ['available', 'memo', 'hold', 'confirm'], true)) {
+                    $mappedData['status'] = $normalizedStatus;
+                }
+            }
+
             if ($apiClientId !== null) {
                 $mappedData['source_type'] = ApiClient::class;
                 $mappedData['source_id'] = $apiClientId;
@@ -1064,6 +1104,13 @@ class DiamondApiController extends Controller
             }
 
             if ($diamond) {
+                $lockIsActive = $diamond->lock_status !== null
+                    && ($diamond->lock_expires_at === null || $diamond->lock_expires_at->isFuture());
+
+                if ($lockIsActive) {
+                    unset($mappedData['status']);
+                }
+
                 $diamond->fill($mappedData)->save();
             } else {
                 Diamond::query()->create($mappedData);

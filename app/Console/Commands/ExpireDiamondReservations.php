@@ -52,6 +52,7 @@ class ExpireDiamondReservations extends Command
                         ]);
 
                         $diamond->update([
+                            'status' => 'available',
                             'lock_status' => null,
                             'locked_by_user_id' => null,
                             'locked_at' => null,

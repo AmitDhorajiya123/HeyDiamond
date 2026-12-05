@@ -19,6 +19,36 @@ class Diamond extends Model
         ];
     }
 
+    /**
+     * Keep the portal-managed diamond statuses canonical in storage, even
+     * when they arrive in a different case from an API or CSV source.
+     */
+    public function setStatusAttribute($value): void
+    {
+        if (is_string($value)) {
+            $normalized = strtolower(trim($value));
+
+            if (in_array($normalized, ['available', 'memo', 'hold', 'confirm'], true)) {
+                $value = $normalized;
+            }
+        }
+
+        $this->attributes['status'] = $value;
+    }
+
+    /** Keep reservation lock values lowercase through every model write path. */
+    public function setLockStatusAttribute($value): void
+    {
+        if (is_string($value)) {
+            $normalized = strtolower(trim($value));
+
+            if (in_array($normalized, ['memo', 'hold', 'confirm'], true)) {
+                $value = $normalized;
+            }
+        }
+
+        $this->attributes['lock_status'] = $value;
+    }
     public function reservationLogs()
     {
         return $this->hasMany(DiamondReservationLog::class);

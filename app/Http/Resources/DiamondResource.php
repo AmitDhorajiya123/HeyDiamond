@@ -20,6 +20,23 @@ class DiamondResource extends JsonResource
         $lockIsActive = $this->lock_status !== null
             && ($this->lock_expires_at === null || $this->lock_expires_at->isFuture());
 
+        $statusKey = strtolower(trim((string) $this->status));
+
+        if (! $lockIsActive
+            && $this->lock_expires_at !== null
+            && $this->lock_expires_at->lte(now())
+            && in_array($statusKey, ['memo', 'hold', 'confirm'], true)) {
+            $statusKey = 'available';
+        }
+
+        $statusLabel = match ($statusKey) {
+            'available' => 'Available',
+            'memo' => 'Memo',
+            'hold' => 'Hold',
+            'confirm' => 'Confirm',
+            default => $this->status,
+        };
+
         return [
             'encrypted_id' => $this->encrypted_id ?? \App\Traits\EncryptedId::encryptIdStatic($this->id),
             // Owning source (morph): User for CSV imports, ApiClient for API sync.
@@ -35,7 +52,7 @@ class DiamondResource extends JsonResource
             'stockNo' => $this->stockNo,
             // A reservation status takes precedence for all buyers. The
             // supplier-provided status is retained separately for auditing.
-            'status' => $lockIsActive ? ucfirst($this->lock_status) : $this->status,
+            'status' => $statusLabel,
             'supplier_status' => $this->status,
             'lock_status' => $lockIsActive ? $this->lock_status : null,
             'lock_expires_at' => $lockIsActive && $this->lock_expires_at
