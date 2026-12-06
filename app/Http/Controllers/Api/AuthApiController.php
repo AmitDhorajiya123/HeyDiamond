@@ -10,6 +10,7 @@ use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Laravel\Passport\ClientRepository;
 use Spatie\Permission\Models\Role;
@@ -22,20 +23,34 @@ class AuthApiController extends Controller
     public function register(RegisterRequest $request): JsonResponse
     {
         $data = $request->validated();
+        $isSupplier = ($data['account_type'] ?? 'customer') === 'supplier';
 
-        $user = User::create([
-            'name' => $data['name'],
-            'email' => $data['email'],
-            'mobile_no' => $data['mobile_no'] ?? null,
-            'password' => $data['password'],
-            'account_type' => 'user',
-            'status' => 'active',
-        ]);
-        $user->assignRole(Role::findOrCreate('user', 'api'));
+        $user = DB::transaction(function () use ($data, $isSupplier): User {
+            $user = User::create([
+                'name' => $isSupplier ? $data['company_name'] : $data['name'],
+                'email' => $data['email'],
+                'mobile_no' => $data['mobile_no'] ?? null,
+                'password' => $data['password'],
+                'account_type' => 'user',
+                'status' => 'active',
+            ]);
+            $user->assignRole(Role::findOrCreate('user', 'api'));
+
+            if ($isSupplier) {
+                $user->supplierProfile()->create([
+                    'company_name' => $data['company_name'],
+                    'address' => $data['address'],
+                    'gst_number' => $data['gst_number'],
+                    'pan_number' => $data['pan_number'],
+                ]);
+            }
+
+            return $user;
+        });
 
         return response()->json([
             'success' => true,
-            'message' => 'Registration successful. Please login to continue.',
+            'message' => 'Registration successful. Please sign in to continue.',
             'data' => new UserResource($user->load(['roles.permissions', 'permissions'])),
         ], 201);
     }
@@ -56,6 +71,14 @@ class AuthApiController extends Controller
             ], 401);
         }
 
+        $requestedType = $credentials['account_type'] ?? 'customer';
+        $isSupplierAccount = $user->supplierProfile()->exists();
+        if (($requestedType === 'supplier') !== $isSupplierAccount) {
+            return response()->json([
+                'success' => false,
+                'message' => 'The provided credentials do not match our records.',
+            ], 401);
+        }
         if ($user->status && strtolower($user->status) !== 'active') {
             return response()->json([
                 'success' => false,

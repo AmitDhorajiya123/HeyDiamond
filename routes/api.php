@@ -94,8 +94,10 @@ Route::middleware('auth:api')->group(function () {
     */
     Route::middleware('tab:transactions')->group(function () {
         Route::get('diamonds/reservations', [DiamondApiController::class, 'reservations'])->name('diamonds.reservations.index');
+        Route::post('diamonds/reservations/export', [\App\Http\Controllers\Api\ReservationExportController::class, 'reservations'])->name('diamonds.reservations.export');
         Route::post('diamonds/reservations/confirm', [DiamondApiController::class, 'confirmReservations'])->name('diamonds.reservations.confirm');
         Route::get('diamonds/transactions', [DiamondApiController::class, 'transactions'])->name('diamonds.transactions.index');
+        Route::post('diamonds/transactions/export', [\App\Http\Controllers\Api\ReservationExportController::class, 'transactions'])->name('diamonds.transactions.export');
     });
 
     // Wildcard diamond route must be registered after every static
@@ -156,3 +158,4 @@ Route::middleware('auth:api')->group(function () {
         'locations' => 'encrypted_id',
     ]);
 });
+

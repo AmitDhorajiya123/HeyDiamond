@@ -66,6 +66,10 @@ class User extends Authenticatable
         return $this->hasMany(CustomerMarkup::class)->orderBy('min_value');
     }
 
+    public function supplierProfile()
+    {
+        return $this->hasOne(SupplierProfile::class);
+    }
     /**
      * CSV imports uploaded by this user.
      */

@@ -10,8 +10,9 @@ return new class extends Migration
      * Per-API markup slabs. Each row defines a $/ct range and the markup
      * percentage that applies to both $/ct and total price inside it.
      *
-     * A null max_value means "and above" (open-ended final tier).
-     * No foreign key is used because this project's tables are MyISAM.
+     * A null max_value means "and above" (open-ended final tier). The
+     * relationship to api_clients is enforced by the relational integrity
+     * migration, including on databases whose default engine is MyISAM.
      */
     public function up(): void
     {
