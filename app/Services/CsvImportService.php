@@ -567,6 +567,12 @@ class CsvImportService
                         }
 
                         if ($diamond) {
+                            // A supplier refresh must not overwrite an active reservation.
+                            if ($diamond->lock_status !== null
+                                && ($diamond->lock_expires_at === null || $diamond->lock_expires_at->isFuture())) {
+                                unset($data['status']);
+                            }
+
                             $diamond->fill($data)->save();
                             $action = 'updated';
                         } else {
