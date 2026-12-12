@@ -104,14 +104,14 @@ class ImportApiController extends Controller
     }
 
     /**
-     * Upload a CSV file. Only one log row is created; parsing runs later.
+     * Upload a CSV or XLSX file. Only one log row is created; parsing runs later.
      */
     public function store(Request $request): JsonResponse
     {
         if ($this->isAdmin($request)) {
             return response()->json([
                 'success' => false,
-                'message' => 'CSV upload is available to client users only.',
+                'message' => 'File upload is available to client users only.',
             ], 403);
         }
 
@@ -123,7 +123,7 @@ class ImportApiController extends Controller
         $file = $validated['file'];
 
         try {
-            $this->importService->validateUploadedFile($file);
+            $fileType = $this->importService->validateUploadedFile($file);
         } catch (RuntimeException $e) {
             return response()->json([
                 'success' => false,
@@ -134,8 +134,10 @@ class ImportApiController extends Controller
         $import = ImportLog::query()->create([
             'original_filename' => $file->getClientOriginalName(),
             'stored_path' => '',
-            'file_type' => 'csv',
-            'mime' => $file->getMimeType() ?: 'text/csv',
+            'file_type' => $fileType,
+            'mime' => $file->getMimeType() ?: ($fileType === 'xlsx'
+                ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+                : 'text/csv'),
             'size_bytes' => $file->getSize(),
             'user_id' => $request->user()?->id,
             'status' => 'uploaded',
@@ -155,7 +157,7 @@ class ImportApiController extends Controller
         return response()->json([
             'success' => true,
             'data' => $this->payload($import->fresh()),
-            'message' => 'CSV uploaded. Run the parse command to stage its rows.',
+            'message' => strtoupper($fileType).' file uploaded. Run the parse command to stage its rows.',
         ], 201);
     }
 

@@ -13,7 +13,7 @@ class ImportParsePending extends Command
 
     protected $signature = 'import:parse-pending';
 
-    protected $description = 'Stage the oldest uploaded CSV file into import_items.';
+    protected $description = 'Stage the oldest uploaded CSV or XLSX file into import_items.';
 
     public function handle(CsvImportService $service): int
     {

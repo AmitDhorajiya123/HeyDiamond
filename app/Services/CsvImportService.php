@@ -5,17 +5,20 @@ namespace App\Services;
 use App\Models\Diamond;
 use App\Models\ImportLog;
 use App\Models\User;
+use DateTimeInterface;
+use Generator;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use OpenSpout\Reader\XLSX\Reader as XlsxReader;
 use RuntimeException;
 use Throwable;
 
 /**
- * Two-stage CSV import pipeline.
+ * Two-stage CSV/XLSX import pipeline.
  *
- * Stage 1 (parse): stream the CSV and insert each row into import_items,
- *                  where every CSV field has its own real, indexed column.
+ * Stage 1 (parse): stream CSV/XLSX rows into import_items, where each field
+ *                  has its own real, indexed column.
  * Stage 2 (process): walk pending import_items one by one and upsert them
  *                    into the diamonds table.
  *
@@ -130,13 +133,18 @@ class CsvImportService
     ];
 
     /**
-     * Reject anything that is not a real CSV. Some suppliers send XLSX files
-     * with a .csv extension — detect that from the file signature.
+     * Validate the extension and file signature before creating an import.
      */
-    public function validateUploadedFile(UploadedFile $file): void
+    public function validateUploadedFile(UploadedFile $file): string
     {
-        if (strtolower($file->getClientOriginalExtension()) !== 'csv') {
-            throw new RuntimeException('Only .csv files are allowed.');
+        $fileType = strtolower($file->getClientOriginalExtension());
+
+        if ($fileType === 'xls') {
+            throw new RuntimeException('Legacy Excel (.xls) files are not supported. Save the workbook as .xlsx or CSV and upload it again.');
+        }
+
+        if (! in_array($fileType, ['csv', 'xlsx'], true)) {
+            throw new RuntimeException('Only CSV (.csv) and Excel (.xlsx) files are allowed.');
         }
 
         $handle = fopen($file->getRealPath(), 'rb');
@@ -145,18 +153,44 @@ class CsvImportService
             throw new RuntimeException('Unable to open the uploaded file.');
         }
 
-        $signature = fread($handle, 8);
-        fclose($handle);
-
-        if (str_starts_with($signature, "PK\x03\x04")) {
-            throw new RuntimeException(
-                'This file is an Excel workbook (.xlsx), not a CSV. Please export it as CSV and upload again.'
-            );
+        try {
+            $signature = fread($handle, 8);
+        } finally {
+            fclose($handle);
         }
 
-        if (str_starts_with($signature, "\xD0\xCF\x11\xE0")) {
-            throw new RuntimeException('Legacy Excel (.xls) files are not supported. Please export as CSV.');
+        if ($fileType === 'xlsx') {
+            if (! str_starts_with((string) $signature, "PK\x03\x04")) {
+                throw new RuntimeException('The .xlsx file is invalid or corrupted.');
+            }
+
+            $archive = new \ZipArchive();
+            if ($archive->open($file->getRealPath()) !== true) {
+                throw new RuntimeException('The .xlsx file is invalid or corrupted.');
+            }
+
+            $isWorkbook = $archive->locateName('[Content_Types].xml') !== false
+                && $archive->locateName('xl/workbook.xml') !== false;
+            $archive->close();
+
+            if (! $isWorkbook) {
+                throw new RuntimeException('The uploaded .xlsx file is not a valid Excel workbook.');
+            }
+        } else {
+            if (str_starts_with((string) $signature, "PK\x03\x04")) {
+                throw new RuntimeException('This is an Excel workbook. Please upload it with the .xlsx extension.');
+            }
+
+            if (str_starts_with((string) $signature, "\xD0\xCF\x11\xE0")) {
+                throw new RuntimeException('Legacy Excel (.xls) files are not supported. Save the workbook as .xlsx or CSV.');
+            }
+
+            if ($signature === '' || str_contains((string) $signature, "\x00")) {
+                throw new RuntimeException('The uploaded CSV file is empty or is not a valid text CSV.');
+            }
         }
+
+        return $fileType;
     }
 
     /**
@@ -174,13 +208,135 @@ class CsvImportService
         $import->update([
             'stored_path' => $path,
             'size_bytes' => $file->getSize(),
-            'mime' => $file->getMimeType() ?: 'text/csv',
-            'file_type' => 'csv',
+            'mime' => $file->getMimeType() ?: ($this->fileTypeFor($file) === 'xlsx'
+                ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+                : 'text/csv'),
+            'file_type' => $this->fileTypeFor($file),
         ]);
     }
 
+    private function fileTypeFor(UploadedFile $file): string
+    {
+        return strtolower($file->getClientOriginalExtension());
+    }
+
     /**
-     * Stage 1 — stream the CSV into real import_items columns.
+     * Yield rows from a CSV or the first worksheet of an XLSX workbook.
+     * Both readers stream rows so large workbooks are not loaded into memory.
+     *
+     * @return Generator<int, array<int, mixed>>
+     */
+    private function readRows(string $path, string $fileType): Generator
+    {
+        if ($fileType === 'xlsx') {
+            $reader = new XlsxReader();
+            $reader->open($path);
+
+            try {
+                foreach ($reader->getSheetIterator() as $sheet) {
+                    foreach ($sheet->getRowIterator() as $row) {
+                        yield $row->toArray();
+                    }
+
+                    // Import the first worksheet only, which is the standard
+                    // sheet used by supplier inventory workbooks.
+                    break;
+                }
+            } finally {
+                $reader->close();
+            }
+
+            return;
+        }
+
+        $handle = fopen($path, 'rb');
+        if (! $handle) {
+            throw new RuntimeException('Unable to read the uploaded CSV.');
+        }
+
+        try {
+            // Preserve support for old Mac CR-only CSV exports without
+            // holding large files in memory. Normal LF/CRLF files stay direct.
+            $probe = fread($handle, 8192);
+            $firstCr = $probe === false ? false : strpos($probe, "\r");
+            $firstLf = $probe === false ? false : strpos($probe, "\n");
+            $crOnly = $firstCr !== false
+                && ($firstLf === false || $firstCr < $firstLf)
+                && substr($probe, $firstCr, 2) !== "\r\n";
+
+            if ($probe !== false && $crOnly) {
+                $normalized = tmpfile();
+                if (! $normalized) {
+                    throw new RuntimeException('Unable to prepare the uploaded CSV for parsing.');
+                }
+
+                rewind($handle);
+                $pendingCarriageReturn = false;
+                while (! feof($handle)) {
+                    $chunk = fread($handle, 1024 * 1024);
+                    if ($chunk === false) {
+                        fclose($normalized);
+                        throw new RuntimeException('Unable to read the uploaded CSV.');
+                    }
+
+                    if ($pendingCarriageReturn) {
+                        $chunk = "\r".$chunk;
+                        $pendingCarriageReturn = false;
+                    }
+
+                    if (! feof($handle) && str_ends_with($chunk, "\r")) {
+                        $chunk = substr($chunk, 0, -1);
+                        $pendingCarriageReturn = true;
+                    }
+
+                    fwrite($normalized, str_replace(["\r\n", "\r"], "\n", $chunk));
+                }
+
+                if ($pendingCarriageReturn) {
+                    fwrite($normalized, "\n");
+                }
+
+                fclose($handle);
+                $handle = $normalized;
+                rewind($handle);
+            } else {
+                rewind($handle);
+            }
+
+            $bom = fread($handle, 3);
+            if ($bom !== "\xEF\xBB\xBF") {
+                rewind($handle);
+            }
+
+            while (($row = fgetcsv($handle)) !== false) {
+                yield $row;
+            }
+        } finally {
+            if (is_resource($handle)) {
+                fclose($handle);
+            }
+        }
+    }
+
+    private function cellToString(mixed $value): string
+    {
+        if ($value instanceof DateTimeInterface) {
+            return $value->format('Y-m-d H:i:s');
+        }
+
+        if (is_bool($value)) {
+            return $value ? '1' : '0';
+        }
+
+        if (is_scalar($value) || $value === null) {
+            return (string) $value;
+        }
+
+        return '';
+    }
+
+    /**
+     * Stage 1 — stream CSV/XLSX rows into real import_items columns.
      *
      * @return array{rows:int, headers:array<int,string>}
      */
@@ -204,50 +360,18 @@ class CsvImportService
             'completed_at' => null,
         ]);
 
-        $handle = fopen($path, 'rb');
+        $rows = $this->readRows($path, $import->file_type ?: 'csv');
+        $rows->rewind();
+        $headers = $rows->valid() ? $rows->current() : null;
 
-        if (! $handle) {
-            throw new RuntimeException('Unable to read the uploaded CSV.');
-        }
-
-        // Excel exports from some systems use old Mac-style CR-only line
-        // endings. PHP's fgetcsv expects LF/CRLF and otherwise joins the
-        // header with the first data row (for example, Member Comments +
-        // PG-PV-1). Normalize only when the file is clearly CR-only.
-        $probe = fread($handle, 8192);
-        $firstCr = $probe === false ? false : strpos($probe, "\r");
-        $firstLf = $probe === false ? false : strpos($probe, "\n");
-        $crOnly = $firstCr !== false
-            && ($firstLf === false || $firstCr < $firstLf)
-            && substr($probe, $firstCr, 2) !== "\r\n";
-
-        if ($probe !== false && $crOnly) {
-            $contents = $probe.(stream_get_contents($handle) ?: '');
-            $contents = str_replace(["\r\n", "\r"], "\n", $contents);
-            fclose($handle);
-            $handle = fopen('php://temp', 'w+b');
-            fwrite($handle, $contents);
-            rewind($handle);
-        } else {
-            rewind($handle);
-        }
-
-        // Strip UTF-8 BOM from the first header cell.
-        $bom = fread($handle, 3);
-        if ($bom !== "\xEF\xBB\xBF") {
-            rewind($handle);
-        }
-
-        $headers = fgetcsv($handle);
-        if (! $headers) {
-            fclose($handle);
-            throw new RuntimeException('The CSV file has no header row.');
+        if (! is_array($headers) || $headers === []) {
+            throw new RuntimeException('The spreadsheet file has no header row.');
         }
 
         // Some spreadsheet exports append empty columns after the final
         // supplier header. They carry no data and should not make an otherwise
         // valid 28-column supplier file fail validation.
-        while ($headers && trim((string) end($headers)) === '') {
+        while ($headers && trim($this->cellToString(end($headers))) === '') {
             array_pop($headers);
         }
 
@@ -255,22 +379,20 @@ class CsvImportService
         $seenColumns = [];
 
         foreach ($headers as $index => $header) {
-            $key = $this->normaliseHeader((string) $header);
+            $key = $this->normaliseHeader($this->cellToString($header));
             $column = self::HEADER_TO_COLUMN[$key] ?? null;
 
             if (! $column) {
-                fclose($handle);
                 throw new RuntimeException(sprintf(
-                    'Unsupported CSV column "%s" at position %d. The column names and count must match the supplier format exactly.',
-                    trim((string) $header) ?: '(blank)',
+                    'Unsupported spreadsheet column "%s" at position %d. The column names and count must match the supplier format exactly.',
+                    $this->cellToString($header) ?: '(blank)',
                     $index + 1
                 ));
             }
 
             if (isset($seenColumns[$column])) {
-                fclose($handle);
                 throw new RuntimeException(sprintf(
-                    'Duplicate CSV column "%s" found at positions %d and %d. The column names and count must match the supplier format exactly.',
+                    'Duplicate spreadsheet column "%s" found at positions %d and %d. The column names and count must match the supplier format exactly.',
                     $key,
                     $seenColumns[$column] + 1,
                     $index + 1
@@ -282,15 +404,13 @@ class CsvImportService
         }
 
         if (! array_key_exists('stock_no', $columnIndexes)) {
-            fclose($handle);
-            throw new RuntimeException('The CSV header must contain a Stock ID / Stock No column.');
+            throw new RuntimeException('The spreadsheet header must contain a Stock ID / Stock No column.');
         }
 
         $missingColumns = array_values(array_diff(self::EXPECTED_COLUMNS, array_keys($columnIndexes)));
         if ($missingColumns) {
-            fclose($handle);
             throw new RuntimeException(sprintf(
-                'CSV format is incomplete. Missing required column(s): %s. The column names and count must match the supplier format exactly.',
+                'Spreadsheet format is incomplete. Missing required column(s): %s. The column names and count must match the supplier format exactly.',
                 implode(', ', $missingColumns)
             ));
         }
@@ -301,20 +421,23 @@ class CsvImportService
         $timestamp = now()->toDateTimeString();
 
         try {
-            while (($row = fgetcsv($handle)) !== false) {
+            $rows->next(); // the first row contains headers
+            while ($rows->valid()) {
+                $row = $rows->current();
                 $rowNumber++;
 
                 if ($this->isEmptyRow($row)) {
+                    $rows->next();
                     continue;
                 }
 
-                while (count($row) > count($headers) && trim((string) end($row)) === '') {
+                while (count($row) > count($headers) && trim($this->cellToString(end($row))) === '') {
                     array_pop($row);
                 }
 
                 if (count($row) !== count($headers)) {
                     throw new RuntimeException(sprintf(
-                        'CSV row %d has %d columns; expected exactly %d columns to match the header.',
+                        'Spreadsheet row %d has %d columns; expected exactly %d columns to match the header.',
                         $rowNumber,
                         count($row),
                         count($headers)
@@ -331,7 +454,7 @@ class CsvImportService
 
                 foreach ($columnIndexes as $column => $index) {
                     $value = $row[$index] ?? '';
-                    $record[$column] = $value === null ? null : (string) $value;
+                    $record[$column] = $value === null ? null : $this->cellToString($value);
                 }
 
                 $buffer[] = $record;
@@ -341,6 +464,8 @@ class CsvImportService
                     $staged += count($buffer);
                     $buffer = [];
                 }
+
+                $rows->next();
             }
 
             if ($buffer) {
@@ -352,10 +477,10 @@ class CsvImportService
             DB::table('import_items')->where('import_id', $import->id)->delete();
             throw $e;
         } finally {
-            fclose($handle);
+            unset($rows);
         }
 
-        // Store the original CSV column order (DB column names) so exports
+        // Store the original spreadsheet column order (DB column names) so exports
         // reproduce the same sequence as the uploaded file.
         $headerOrder = [];
         foreach ($columnIndexes as $column => $index) {
@@ -409,7 +534,7 @@ class CsvImportService
                     try {
                         $data = $this->mapItem($item);
 
-                        // CSV imports are always "against" the authenticated
+                        // File imports are always "against" the authenticated
                         // user who uploaded the file. API-synced diamonds use
                         // the same morph column with ApiClient as the source.
                         if ($import->user_id !== null) {
@@ -524,7 +649,7 @@ class CsvImportService
     private function isEmptyRow(array $row): bool
     {
         foreach ($row as $cell) {
-            if ($cell !== null && trim((string) $cell) !== '') {
+            if (trim($this->cellToString($cell)) !== '') {
                 return false;
             }
         }
