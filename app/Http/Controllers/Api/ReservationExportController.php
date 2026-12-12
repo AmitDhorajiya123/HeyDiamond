@@ -41,7 +41,14 @@ final class ReservationExportController extends Controller
                 $active->whereNull('lock_expires_at')->orWhere('lock_expires_at', '>', now());
             });
         if (! $request->user()->hasAnyRole(['admin', 'super_admin'])) {
-            $query->where('locked_by_user_id', $request->user()->id);
+            $userId = (int) $request->user()->id;
+            $query->where(function (Builder $visible) use ($userId) {
+                $visible->where('locked_by_user_id', $userId)
+                    ->orWhere(function (Builder $supplierInventory) use ($userId) {
+                        $supplierInventory->where('source_type', User::class)
+                            ->where('source_id', $userId);
+                    });
+            });
         }
         $this->applyReservationSearch($query, $validated['search'] ?? '');
         $query->orderByDesc('locked_at')->orderByDesc('id');
@@ -111,7 +118,16 @@ final class ReservationExportController extends Controller
                 if (stripos('System', $search) !== false) $filter->orWhereNull('diamond_reservation_logs.user_id');
             });
         }
-        if (! $request->user()->hasAnyRole(['admin', 'super_admin'])) $query->where('user_id', $request->user()->id);
+        if (! $request->user()->hasAnyRole(['admin', 'super_admin'])) {
+            $userId = (int) $request->user()->id;
+            $query->where(function (Builder $visible) use ($userId) {
+                $visible->where('diamond_reservation_logs.user_id', $userId)
+                    ->orWhereHas('diamond', function (Builder $diamond) use ($userId) {
+                        $diamond->where('source_type', User::class)
+                            ->where('source_id', $userId);
+                    });
+            });
+        }
         return $query;
     }
 

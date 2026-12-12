@@ -755,7 +755,14 @@ class DiamondApiController extends Controller
         }
 
         if (! $request->user()->hasAnyRole(['admin', 'super_admin'])) {
-            $query->where('user_id', $request->user()->id);
+            $userId = (int) $request->user()->id;
+            $query->where(function (Builder $visible) use ($userId) {
+                $visible->where('diamond_reservation_logs.user_id', $userId)
+                    ->orWhereHas('diamond', function (Builder $diamond) use ($userId) {
+                        $diamond->where('source_type', User::class)
+                            ->where('source_id', $userId);
+                    });
+            });
         }
 
         $perPage = min(max((int) $request->input('per_page', 25), 1), 100);
@@ -800,7 +807,14 @@ class DiamondApiController extends Controller
             });
 
         if (! $request->user()->hasAnyRole(['admin', 'super_admin'])) {
-            $query->where('locked_by_user_id', $request->user()->id);
+            $userId = (int) $request->user()->id;
+            $query->where(function (Builder $visible) use ($userId) {
+                $visible->where('locked_by_user_id', $userId)
+                    ->orWhere(function (Builder $supplierInventory) use ($userId) {
+                        $supplierInventory->where('source_type', User::class)
+                            ->where('source_id', $userId);
+                    });
+            });
         }
 
         return $query;
@@ -905,7 +919,12 @@ class DiamondApiController extends Controller
                     continue;
                 }
 
-                if (! $isAdmin && (int) $diamond->locked_by_user_id !== (int) $request->user()->id) {
+                $ownsDiamond = $diamond->source_type === User::class
+                    && (int) $diamond->source_id === (int) $request->user()->id;
+
+                if (! $isAdmin
+                    && (int) $diamond->locked_by_user_id !== (int) $request->user()->id
+                    && ! $ownsDiamond) {
                     $forbidden = true;
                     continue;
                 }
@@ -970,7 +989,7 @@ class DiamondApiController extends Controller
         if (! empty($result['forbidden'])) {
             return response()->json([
                 'success' => false,
-                'message' => 'You can only confirm reservations made by your account.',
+                'message' => 'You can only confirm reservations made by your account or for diamonds supplied by your account.',
             ], 403);
         }
 
